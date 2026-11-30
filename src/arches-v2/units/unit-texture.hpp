@@ -33,6 +33,7 @@ public:
 	{
 		uint            num_clients{1};
 		uint8_t*        cheat_mem{nullptr};
+		size_t          cheat_mem_size{0};
 		UnitMemoryBase* cache{nullptr};
 		uint            cache_port{0};
 		TextureFormat   texture_format{TextureFormat::RGBA8};
@@ -49,6 +50,7 @@ private:
 	const FilterMode filter_mode;
 
 	uint8_t* _cheat_mem;
+	size_t _cheat_mem_size;
 
 	struct Sample
 	{
@@ -89,9 +91,10 @@ private:
 	LatencyFIFO<Sample> _filter_pipline;
 
 public:
-	UnitTexture(const Configuration& config) : UnitMemoryBase(), cache(config.cache), cache_port(config.cache_port), filter_mode(config.filter_mode), _cheat_mem(config.cheat_mem),
+	UnitTexture(const Configuration& config) : UnitMemoryBase(), cache(config.cache), cache_port(config.cache_port), filter_mode(config.filter_mode), _cheat_mem(config.cheat_mem), _cheat_mem_size(config.cheat_mem_size),
 		_filter_pipline(10), _request_network(config.num_clients, 1), _return_network(1, config.num_clients)
 	{
+		if(!_cheat_mem || !_cheat_mem_size || !cache) texture_error("UnitTexture requires bounded cheat memory and a cache.");
 		require_supported_filter(config.texture_format, filter_mode);
 	}
 

@@ -226,6 +226,8 @@ ELF::ELF(std::string const& path) {
 					notimpl; //TODO: this!
 				} else {
 					seg->vaddr = elem.p_vaddr.u64;
+					if(elem.p_filesz.u64 > elem.p_memsz.u64)
+						throw ErrInvFile("ELF segment file size exceeds memory size");
 
 					#ifdef BUILD_ARCH_32
 					//If fails, this segment is larger than 4GiB and as-such cannot be loaded.

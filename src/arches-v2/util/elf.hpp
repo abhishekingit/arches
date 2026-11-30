@@ -1,4 +1,6 @@
 #pragma once
+#include "memory-capacity.hpp"
+#include <algorithm>
 
 #include "stdafx.hpp"
 
@@ -428,13 +430,15 @@ class ELF final
 		explicit ELF(std::string const& path);
 
 		//return the physical address imidiatly following the end of the elf. This can be used as the start of our heap
-		paddr_t load(uint8_t* mem)
+		paddr_t load(uint8_t* mem, size_t capacity = SIZE_MAX)
 		{
+			for(const auto* seg : segments_intersected)
+				require_memory_range(seg->vaddr, seg->data.size(), capacity, "Kernel ELF segment");
 			paddr_t paddr = 0ull;
 			for(ELF::LoadableSegment const* seg : segments_intersected)
 			{
 				memcpy(mem + seg->vaddr, seg->data.data(),  seg->data.size());
-				paddr = seg->data.size() + seg->vaddr;
+				paddr = std::max(paddr, seg->data.size() + seg->vaddr);
 			}
 			return paddr;
 		}

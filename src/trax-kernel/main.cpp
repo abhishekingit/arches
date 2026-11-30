@@ -188,6 +188,8 @@ int main()
 
 int main(int argc, char* argv[])
 {
+	try
+	{
 	//Same shared --key=value argument system and scene table as the arches
 	//simulator, so a native run and a simulated run are configured identically.
 	Arches::SimulationConfig sim_config;
@@ -297,6 +299,10 @@ int main(int argc, char* argv[])
 #endif
 	//6909.8 //5259.9
 	rtm::CWBVH bvh(mesh, bvh_cache_path.c_str(), sim_config.get_int("bvh-preset"), sim_config.get_int("bvh-merging"));
+#if !USE_HECWBVH_V1
+	if(bvh.nodes.empty() || bvh.ftbs.empty())
+		throw std::runtime_error("Scene has no triangle storage in the compressed BVH; root-leaf-only meshes are unsupported by this BVH path. Use a mesh with multiple BVH leaves.");
+#endif
 	args.nodes = bvh.nodes.data();
 
 #if USE_HECWBVH_V1
@@ -359,5 +365,11 @@ int main(int argc, char* argv[])
 	stbi_write_png("trax_out.png", args.framebuffer_width, args.framebuffer_height, 4, args.framebuffer, 0);
 
 	return 0;
+	}
+	catch(const std::exception& error)
+	{
+		fprintf(stderr, "Error: %s\n", error.what());
+		return EXIT_FAILURE;
+	}
 }
 #endif

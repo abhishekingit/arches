@@ -78,7 +78,7 @@ arches_copy_runtime_dlls(arches)
 
 source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}" FILES ${ARCHES_SOURCES} ${ARCHES_HEADERS} ${ARCHES_RAMULATOR_CONFIG_FILES})
 
-if(BUILD_TESTING)
+if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/framebuffer-completion.cpp")
   add_executable(framebuffer-completion-test
     "tests/framebuffer-completion.cpp"
     "simulator/simulator.cpp"
@@ -98,4 +98,24 @@ if(BUILD_TESTING)
   arches_set_output_dirs(framebuffer-completion-test)
   arches_copy_runtime_dlls(framebuffer-completion-test)
   add_test(NAME framebuffer-completion COMMAND framebuffer-completion-test)
+endif()
+
+if(BUILD_TESTING)
+  add_executable(texture-correctness-test
+    "tests/texture-correctness.cpp"
+    "simulator/simulator.cpp"
+    "units/unit-texture.cpp"
+    "bc1.cpp"
+    "util/stbi.cpp"
+  )
+  target_include_directories(texture-correctness-test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/src"
+    "${PROJECT_SOURCE_DIR}/include" "${PROJECT_SOURCE_DIR}/external")
+  target_link_libraries(texture-correctness-test PRIVATE TBB::tbb Threads::Threads
+    $<$<AND:$<CXX_COMPILER_ID:GNU>,$<VERSION_LESS:$<CXX_COMPILER_VERSION>,9.0>>:stdc++fs>)
+  target_compile_options(texture-correctness-test PRIVATE
+    $<$<AND:$<PLATFORM_ID:Linux>,$<OR:$<CXX_COMPILER_ID:GNU>,$<CXX_COMPILER_ID:Clang>>>:-march=native>)
+  arches_set_output_dirs(texture-correctness-test)
+  arches_copy_runtime_dlls(texture-correctness-test)
+  add_test(NAME texture-correctness COMMAND texture-correctness-test)
 endif()

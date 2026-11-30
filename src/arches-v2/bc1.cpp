@@ -136,6 +136,8 @@ void test_bc1_solid_color() {
 
 
 BC1Texture encode_bc1_texture(const Texture2D& texture) {
+	texture.require_valid();
+	require_rgba8_texture_format(texture.format);
 	BC1Texture output;
 	output.width = texture.width;
 	output.height = texture.height;
@@ -149,7 +151,7 @@ BC1Texture encode_bc1_texture(const Texture2D& texture) {
 	_assert(tex_height > 0);
 
 
-	output.blocks.resize(output.blocks_x * output.blocks_y);
+	output.blocks.resize(size_t(output.blocks_x) * output.blocks_y);
 
 	for (uint block_y = 0; block_y < output.blocks_y; block_y++) {
 		for (uint block_x = 0; block_x < output.blocks_x; block_x++) {
@@ -174,8 +176,12 @@ BC1Texture encode_bc1_texture(const Texture2D& texture) {
 }
 
 rtm::vec4 decode_bc1_texture_texel(const BC1Texture& bc1_texture, uint32_t x, uint32_t y) {
-	_assert(x < bc1_texture.width);
-	_assert(y < bc1_texture.height);
+	if(!bc1_texture.width || !bc1_texture.height || bc1_texture.width > 65536 || bc1_texture.height > 65536 ||
+		bc1_texture.blocks_x != (bc1_texture.width + 3) / 4 ||
+		bc1_texture.blocks_y != (bc1_texture.height + 3) / 4 ||
+		bc1_texture.blocks.size() != size_t(bc1_texture.blocks_x) * bc1_texture.blocks_y ||
+		x >= bc1_texture.width || y >= bc1_texture.height)
+		texture_error("Invalid BC1 block grid or logical texel coordinate.");
 
 	uint32_t block_x = x / 4;
 	uint32_t block_y = y / 4;
@@ -196,21 +202,20 @@ void test_bc1_texture(const Texture2D& texture) {
 	uint32_t width = static_cast<uint32_t>(texture.width);
 	uint32_t height = static_cast<uint32_t>(texture.height);
 
-	size_t raw_bytes = static_cast<size_t>(width) * height * sizeof(Texture2D::Texel);
+	size_t raw_bytes = texture.storage_bytes();
 
 	size_t bc1_bytes = bc1_texture.blocks.size() * sizeof(BC1Block);
 
 	double total_squared_error = 0.0;
 
-	std::vector<uint8_t> reference_pixels(texture.width * texture.height * 4);
-	std::vector<uint8_t> bc1_preview_pixels(texture.width * texture.height * 4);
+	std::vector<uint8_t> reference_pixels(size_t(width) * height * 4);
+	std::vector<uint8_t> bc1_preview_pixels(size_t(width) * height * 4);
 	//preview.resize(static_cast<size_t>(width) * height * 4);
 
 	for (uint32_t y = 0; y < height; y++) {
 		for (uint32_t x = 0; x < width; x++) {
-			uint32_t index = y * width + x;
 			uint32_t flipped_y = texture.height - 1 - y;
-			uint32_t output_index = flipped_y * width + x;
+			size_t output_index = size_t(flipped_y) * width + x;
 			rtm::uvec2 iuv(x, y);
 
 			rtm::vec4 original = Texture2D::decode_texel(*texture.get_texel_addr(iuv));
@@ -243,7 +248,7 @@ void test_bc1_texture(const Texture2D& texture) {
 		}
 	}
 
-	double mse = total_squared_error / static_cast<double>(width * height);
+	double mse = total_squared_error / (static_cast<double>(width) * height);
 
 	double compression_ratio = static_cast<double>(raw_bytes) / bc1_bytes;
 

@@ -1,4 +1,5 @@
 #include "unit-texture.hpp"
+#include "util/memory-capacity.hpp"
 
 namespace Arches { namespace Units {
 
@@ -115,25 +116,25 @@ void UnitTexture::clock_rise()
 
 		rtm::vec2 uv;
 		std::memcpy(&uv, req.data, sizeof(rtm::vec2));
-		const Texture2DMetadata& metadata = *(const Texture2DMetadata*)&_cheat_mem[req.vaddr];
+		require_memory_range(req.vaddr, sizeof(Texture2DMetadata), _cheat_mem_size, "Texture metadata");
+		Texture2DMetadata metadata;
+		std::memcpy(&metadata, _cheat_mem + req.vaddr, sizeof(metadata));
+		metadata.require_valid();
+		const paddr_t data_address = reinterpret_cast<paddr_t>(metadata.texels);
+		require_memory_range(data_address, metadata.storage_bytes(), _cheat_mem_size, "Texture data");
 		sample.format = metadata.format;
 		require_supported_filter(metadata.format, filter_mode);
-		if(metadata.format == TextureFormat::BC1 &&
-			(!metadata.texels || metadata.width <= 0 || metadata.height <= 0 ||
-			reinterpret_cast<paddr_t>(metadata.texels) % sizeof(BC1Block) != 0))
-		{
-			fprintf(stderr, "Error: invalid BC1 texture dimensions or block-data alignment.\n");
-			exit(EXIT_FAILURE);
-		}
+		const size_t alignment = metadata.format == TextureFormat::BC1 ? sizeof(BC1Block) : sizeof(Texture2D::Texel);
+		if(data_address % alignment) texture_error("Texture data is not aligned to its RGBA8 texel or BC1 block size.");
 		Texture2D texture(metadata);
 		auto set_texel_address = [&](uint32_t index, const rtm::uvec2& iuv)
 		{
 			if(sample.format == TextureFormat::RGBA8)
 			{
-				sample.texel_addrs[index] = (paddr_t)texture.get_texel_addr(iuv);
+				sample.texel_addrs[index] = data_address + uint64_t(texture.texel_index(iuv)) * sizeof(Texture2D::Texel);
 				return;
 			}
-			// Match the existing coordinate wrapping before finding the row-major block.
+			// Both formats use the same logical repeat coordinates.
 			const uint32_t x = iuv[0] % texture.width;
 			const uint32_t y = iuv[1] % texture.height;
 			const uint32_t blocks_x = (static_cast<uint32_t>(texture.width) + 3u) / 4u;

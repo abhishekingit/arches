@@ -148,7 +148,7 @@ typedef Units::UnitCache UnitL1Cache;
 typedef rtm::FTB PrimBlocks;
 typedef Units::TRaX::UnitRTCore<rtm::CWBVH::Node, PrimBlocks> UnitRTCore;
 
-static TRaXKernelArgs initilize_buffers(Units::UnitMainMemoryBase** drams, const Units::UnitCrossbar& xbar, paddr_t& heap_address, const SimulationConfig& sim_config, uint page_size)
+static TRaXKernelArgs initilize_buffers(Units::UnitMainMemoryBase** drams, const Units::UnitCrossbar& xbar, paddr_t& heap_address, const SimulationConfig& sim_config, uint page_size, size_t capacity)
 {
 	std::string scene_name = sim_config.get_string("scene-name");
 	std::string datasets_folder = ensure_trailing_slash(sim_config.get_string("dataset-dir"));
@@ -158,10 +158,14 @@ static TRaXKernelArgs initilize_buffers(Units::UnitMainMemoryBase** drams, const
 	TRaXKernelArgs args{};
 	args.framebuffer_width = sim_config.get_int("framebuffer-width");
 	args.framebuffer_height = sim_config.get_int("framebuffer-height");
-	args.framebuffer_size = args.framebuffer_width * args.framebuffer_height;
+	if(sim_config.get_int("framebuffer-width") <= 0 || sim_config.get_int("framebuffer-height") <= 0 ||
+		uint64_t(args.framebuffer_width) * args.framebuffer_height > UINT32_MAX)
+		throw std::runtime_error("Framebuffer dimensions must be positive and fit the kernel's 32-bit pixel count.");
+	args.framebuffer_size = uint64_t(args.framebuffer_width) * args.framebuffer_height;
+	checked_allocation(heap_address, page_size, args.framebuffer_size, sizeof(uint32_t), capacity);
 	// Alpha zero is an unwritten sentinel for this kernel's opaque output.
 	const std::vector<uint32_t> unwritten_framebuffer(args.framebuffer_size, 0);
-	args.framebuffer = write_vector(drams, xbar, page_size, unwritten_framebuffer, heap_address);
+	args.framebuffer = write_vector(drams, xbar, page_size, unwritten_framebuffer, heap_address, capacity);
 
 	args.pregen_rays = sim_config.get_int("pregen-rays");
 	uint pregen_bounce = sim_config.get_int("pregen-bounce");
@@ -195,6 +199,10 @@ static TRaXKernelArgs initilize_buffers(Units::UnitMainMemoryBase** drams, const
 	}
 
 	rtm::CWBVH bvh(mesh, (cache_folder + scene_name + ".bvh").c_str(), sim_config.get_int("bvh-preset"), sim_config.get_int("bvh-merging"));
+#if !USE_HECWBVH_V1
+	if(bvh.nodes.empty() || bvh.ftbs.empty())
+		throw std::runtime_error("Scene has no triangle storage in the compressed BVH; root-leaf-only meshes are unsupported by this BVH path. Use a mesh with multiple BVH leaves.");
+#endif
 
 	std::vector<rtm::Ray> rays(args.framebuffer_size);
 	if(args.pregen_rays)
@@ -205,7 +213,7 @@ static TRaXKernelArgs initilize_buffers(Units::UnitMainMemoryBase** drams, const
 	#else
 		pregen_rays(&bvh.nodes[0], &bvh.ftbs[0], mesh, args.framebuffer_width, args.framebuffer_height, args.camera, pregen_bounce, rays);
 	#endif
-		args.rays = write_vector(drams, xbar, 256, rays, heap_address);
+		args.rays = write_vector(drams, xbar, 256, rays, heap_address, capacity);
 	}
 
 	std::vector<rtm::MaterialMetadata> materials;
@@ -216,47 +224,47 @@ static TRaXKernelArgs initilize_buffers(Units::UnitMainMemoryBase** drams, const
 		// Reserve the material table without copying host data addresses.
 		materials.back().albedo_texture.texels = nullptr;
 	}
-	args.materials = write_vector(drams, xbar, 256, materials, heap_address);
+	args.materials = write_vector(drams, xbar, 256, materials, heap_address, capacity);
 
-	args.nodes = write_vector(drams, xbar, 256, bvh.nodes, heap_address);
+	args.nodes = write_vector(drams, xbar, 256, bvh.nodes, heap_address, capacity);
 
 #if USE_HECWBVH_V1
 	args.ftbs = (rtm::FTB*)args.nodes;
 #else 
-	args.ft_blocks = write_vector(drams, xbar, 256, bvh.ftbs, heap_address);
+	args.ft_blocks = write_vector(drams, xbar, 256, bvh.ftbs, heap_address, capacity);
 #endif
 
-	args.vertex_indices = write_vector(drams, xbar, 256, mesh.vertex_indices, heap_address);
-	args.normal_indices = write_vector(drams, xbar, 256, mesh.normal_indices, heap_address);
-	args.tex_coord_indices = write_vector(drams, xbar, 256, mesh.tex_coord_indices, heap_address);
+	args.vertex_indices = write_vector(drams, xbar, 256, mesh.vertex_indices, heap_address, capacity);
+	args.normal_indices = write_vector(drams, xbar, 256, mesh.normal_indices, heap_address, capacity);
+	args.tex_coord_indices = write_vector(drams, xbar, 256, mesh.tex_coord_indices, heap_address, capacity);
 
-	args.vertices = write_vector(drams, xbar, 256, mesh.vertices, heap_address);
-	args.normals = write_vector(drams, xbar, 256, mesh.normals, heap_address);
-	args.tex_coords = write_vector(drams, xbar, 256, mesh.tex_coords, heap_address);
+	args.vertices = write_vector(drams, xbar, 256, mesh.vertices, heap_address, capacity);
+	args.normals = write_vector(drams, xbar, 256, mesh.normals, heap_address, capacity);
+	args.tex_coords = write_vector(drams, xbar, 256, mesh.tex_coords, heap_address, capacity);
 
-	args.material_indices = write_vector(drams, xbar, 256, mesh.material_indices, heap_address);
+	args.material_indices = write_vector(drams, xbar, 256, mesh.material_indices, heap_address, capacity);
 
 	for(uint32_t i = 0; i < mesh.materials.size(); ++i)
 	{
 		if(!mesh.materials[i].use_am)
 			continue;
 		const Texture2D& tex = mesh.materials[i].albedo_texture;
+		tex.require_valid();
+		require_rgba8_texture_format(tex.format);
 		Texture2DMetadata& device_texture = materials[i].albedo_texture;
 		switch(texture_format)
 		{
 		case TextureFormat::RGBA8:
-			device_texture.texels = write_array(drams, xbar, 256, tex.texels, tex.width * tex.height, heap_address);
+			device_texture.texels = write_array(drams, xbar, 256, tex.texels, tex.storage_texel_count(), heap_address, capacity);
 			break;
 		case TextureFormat::BC1:
 		{
-			if(!tex.texels || tex.width <= 0 || tex.height <= 0 || tex.format != TextureFormat::RGBA8)
-			{
-				fprintf(stderr, "Error: material %u has no valid RGBA8 source texture for BC1 encoding.\n", i);
-				exit(EXIT_FAILURE);
-			}
+			Texture2DMetadata compressed = tex;
+			compressed.format = TextureFormat::BC1;
+			checked_allocation(heap_address, 256, compressed.storage_bytes(), 1, capacity);
 			const BC1Texture bc1 = encode_bc1_texture(tex);
 			// write_vector copies all block bytes before this temporary is destroyed.
-			BC1Block* dev_blocks = write_vector(drams, xbar, 256, bc1.blocks, heap_address);
+			BC1Block* dev_blocks = write_vector(drams, xbar, 256, bc1.blocks, heap_address, capacity);
 			device_texture.format = TextureFormat::BC1;
 			// Only the simulated block address is retained; the host texture is untouched.
 			// Original dimensions define the implicit block grid in Texture2DMetadata.
@@ -272,10 +280,10 @@ static TRaXKernelArgs initilize_buffers(Units::UnitMainMemoryBase** drams, const
 	}
 
 	paddr_t mat_addr = (paddr_t)args.materials;
-	args.materials = write_vector(drams, xbar, 256, materials, mat_addr);
+	args.materials = write_vector(drams, xbar, 256, materials, mat_addr, capacity);
 
 	size_t temp = TRAX_KERNEL_ARGS_ADDRESS;
-	write_array(drams, xbar, 256, (uint8_t*)&args, sizeof(TRaXKernelArgs), temp);
+	write_array(drams, xbar, 256, (uint8_t*)&args, sizeof(TRaXKernelArgs), temp, capacity);
 	return args;
 }
 
@@ -587,16 +595,16 @@ static bool run_sim_trax(SimulationConfig& sim_config)
 	simulator.new_unit_group();
 
 	std::vector<uint8_t> vec_mem;
-	vec_mem.resize(256 << 20);
+	vec_mem.resize(256ull << 20); // Stable for the lifetime of all cheat-memory pointers.
 
-	paddr_t heap_address = elf.load(vec_mem.data());
+	paddr_t heap_address = elf.load(vec_mem.data(), vec_mem.size());
 	for(uint addr = 0; addr < heap_address; addr += partition_stride)
 		drams[xbar.get_partition(addr)]->direct_write(vec_mem.data() + addr, partition_stride, xbar.strip_partition_bits(addr));
 
-	TRaXKernelArgs kernel_args = initilize_buffers((Units::UnitMainMemoryBase**)drams.data(), xbar, heap_address, sim_config, partition_stride);
+	TRaXKernelArgs kernel_args = initilize_buffers((Units::UnitMainMemoryBase**)drams.data(), xbar, heap_address, sim_config, partition_stride, vec_mem.size());
 	heap_address = align_to(partition_stride, heap_address);
 
-	for(uint addr = 0; addr < (256 << 20); addr += partition_stride)
+	for(size_t addr = 0; addr < vec_mem.size(); addr += partition_stride)
 		drams[xbar.get_partition(addr)]->direct_read(vec_mem.data() + addr, partition_stride, xbar.strip_partition_bits(addr));
 
 	//bool warm_l2 = false;
@@ -679,6 +687,7 @@ static bool run_sim_trax(SimulationConfig& sim_config)
 		tu_config.cache = l1ds.back();
 		tu_config.cache_port = num_tps + 1;
 		tu_config.cheat_mem = vec_mem.data();
+		tu_config.cheat_mem_size = vec_mem.size();
 		tu_config.texture_format = texture_format;
 		tu_config.filter_mode = filter_mode;
 
@@ -830,7 +839,7 @@ static bool run_sim_trax(SimulationConfig& sim_config)
 		l1_writes, xbar.pending_writes(), l2_writes, dram_writes, dram_reads);
 	printf("DRAM stores accepted: %zu (backing memory updated at acceptance; Ramulator write-command retirement is not tracked)\n", stores);
 
-	for(uint addr = 0; addr < (256 << 20); addr += partition_stride)
+	for(size_t addr = 0; addr < vec_mem.size(); addr += partition_stride)
 		drams[xbar.get_partition(addr)]->direct_read(vec_mem.data() + addr, partition_stride, xbar.strip_partition_bits(addr));
 
 	//if(serialize_l2)
@@ -931,6 +940,8 @@ static bool run_sim_trax(SimulationConfig& sim_config)
 
 int main(int argc, char* argv[])
 {
+	try
+	{
 	test_bc1_solid_color();
 	Arches::set_full_exe_name(argv[0]);
 	Arches::SimulationConfig sim_config;
@@ -940,4 +951,10 @@ int main(int argc, char* argv[])
 	sim_config.parse(argc, argv);
 
 	return Arches::TRaX::run_sim_trax(sim_config) ? EXIT_SUCCESS : EXIT_FAILURE;
+	}
+	catch(const std::exception& error)
+	{
+		fprintf(stderr, "Error: %s\n", error.what());
+		return EXIT_FAILURE;
+	}
 }

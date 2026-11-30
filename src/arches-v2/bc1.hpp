@@ -13,14 +13,16 @@ struct BC1Block {
 static_assert(sizeof(BC1Block) == 8, "BC1Block size must be 8 bytes");
 
 struct BC1Texture {
-	uint32_t width;
-	uint32_t height;
-	uint32_t blocks_x;
-	uint32_t blocks_y;
+	uint32_t width{0};
+	uint32_t height{0};
+	uint32_t blocks_x{0};
+	uint32_t blocks_y{0};
 
 	std::vector<BC1Block> blocks;
 };
 
+// Opaque RGB only: source alpha is ignored; decoded alpha is always one.
+// Partial edge blocks replicate the last logical texel on each axis.
 BC1Block encode_bc1_block(const rtm::vec4 texels[16]);
 rtm::vec4 decode_bc1_texel(const BC1Block& block, uint texel_index);
 

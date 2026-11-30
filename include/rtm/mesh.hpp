@@ -28,6 +28,9 @@ struct MaterialData
 	float roughness;
 	float metalness;
 	float ior;
+
+	MaterialData() : use_nm(0), use_am(0), use_rm(0), use_mm(0), albedo(1.0f),
+		roughness(1.0f), metalness(0.0f), ior(1.5f) {}
 };
 
 using Material = MaterialData<Texture2D>;
@@ -64,6 +67,8 @@ inline MaterialMetadata material_metadata(const Material& material)
 #include <unordered_set>
 #include <unordered_map>
 #include <deque>
+#include <filesystem>
+#include <algorithm>
 
 namespace rtm {
 
@@ -95,18 +100,18 @@ public:
 	{
 		require_rgba8_texture_format(_texture_format);
  		if(!load_obj(file_path.c_str()))
-		{
-			printf("Mesh: failed to load mesh OBJ file %s\n", file_path.c_str());
-			return;
-		}
+			throw std::runtime_error("Cannot load mesh OBJ '" + file_path + "'. Check --dataset-dir and --scene-name.");
+		if(vertex_indices.empty()) throw std::runtime_error("Mesh has no supported triangle faces: '" + file_path + "'.");
 		if(mtl_lib.length() > 0)
 		{
 			std::string parent_folder = parent_path(file_path);
-			if (!load_mtl(swap_path(mtl_lib, parent_folder), parent_folder + "textures/"))
-			{
-				printf("Mesh: failed to load mesh textures or MTL file %s\n", mtl_lib.c_str());
-				return;
-			}
+			if (!load_mtl(resolve_asset(mtl_lib, file_path, parent_folder), parent_folder + "textures/"))
+				throw std::runtime_error("Cannot load material library '" + mtl_lib + "' referenced by '" + file_path + "'.");
+		}
+		else
+		{
+			materials.emplace_back();
+			for(auto& index : material_indices) index = 0;
 		}
 	}
 
@@ -184,14 +189,14 @@ public:
 			str += data[index];
 			index++;
 		}
-		if(str.back() == '\r') str.pop_back();
+		if(!str.empty() && str.back() == '\r') str.pop_back();
 		return str;
 	}
 
 	static inline std::string read_str(char* data)
 	{
 		std::string str = data;
-		while(str.back() == '\n' || str.back() == '\r') str.pop_back();
+		while(!str.empty() && (str.back() == '\n' || str.back() == '\r')) str.pop_back();
 		return str;
 	}
 
@@ -357,18 +362,24 @@ public:
 			line_number++;
 		}
 
+		const size_t source_uvs = tex_coords.size(), source_normals = normals.size();
 		tex_coords.emplace_back(0.0f, 0.0f);
 		for(uint i = 0; i < tex_coord_indices.size(); ++i)
 		{
-			if(tex_coord_indices[i][0] == ~0x0u)
+			for(uint j = 0; j < 3; ++j)
 			{
-				tex_coord_indices[i][0] = tex_coord_indices[i][1] = tex_coord_indices[i][2] = tex_coords.size() - 1;
+				if(vertex_indices[i][j] >= vertices.size())
+					throw std::runtime_error("OBJ has an invalid vertex index (negative/relative indices are unsupported).");
+				if(tex_coord_indices[i][j] == ~0x0u) tex_coord_indices[i][j] = tex_coords.size() - 1;
+				else if(tex_coord_indices[i][j] >= source_uvs) throw std::runtime_error("OBJ has an invalid texture-coordinate index.");
+				if(normal_indices[i][j] != ~0x0u && normal_indices[i][j] >= source_normals)
+					throw std::runtime_error("OBJ has an invalid normal index.");
 			}
 		}
 
 		for(uint i = 0; i < normal_indices.size(); ++i)
 		{
-			if(normal_indices[i][0] == ~0x0u)
+			if(normal_indices[i][0] == ~0x0u || normal_indices[i][1] == ~0x0u || normal_indices[i][2] == ~0x0u)
 			{
 				rtm::vec3 gn = rtm::normalize(rtm::cross(vertices[vertex_indices[i][1]] - vertices[vertex_indices[i][0]], vertices[vertex_indices[i][2]] - vertices[vertex_indices[i][0]]));
 				normal_indices[i][0] = normal_indices[i][1] = normal_indices[i][2] = normals.size();
@@ -401,6 +412,18 @@ public:
 		return new_path + current_path.substr(i + 1);
 	}
 
+	static std::string resolve_asset(std::string name, const std::string& owner_file, const std::string& legacy_folder)
+	{
+		std::replace(name.begin(), name.end(), '\\', '/');
+		const std::filesystem::path asset(name);
+		const auto relative = std::filesystem::path(owner_file).parent_path() / asset;
+		if(std::filesystem::exists(relative)) return relative.generic_string();
+		// Retain support for the repository's flattened datasets/textures layout.
+		const auto legacy = std::filesystem::path(legacy_folder) / asset.filename();
+		if(std::filesystem::exists(legacy)) return legacy.generic_string();
+		return relative.generic_string(); // The loader reports the missing path.
+	}
+
 	static inline std::string to_string(rtm::vec3 v)
 	{
 		return std::to_string(v[0]) + " " + std::to_string(v[1]) + " " + std::to_string(v[2]);
@@ -417,13 +440,15 @@ public:
 		std::size_t size = is.tellg();
 		is.seekg(0, std::ios_base::beg);
 
+		if(size == 0) return false;
 		std::vector<char> vec(size);
 		is.read((char*)&vec[0], size);
 		vec.push_back('\n');
+		vec.push_back('\0');
 		is.close();
 
 		char* data = vec.data();
-		size = vec.size() - 1;
+		size = vec.size() - 2;
 
 		//simple hashes for switch statement
 		constexpr uint8_t newmtl = 'n' + 'e';
@@ -448,6 +473,7 @@ public:
 		size_t line_number = 0;
 		while(index < size)
 		{
+			while(data[index] == ' ' || data[index] == '\t' || data[index] == '\r') ++index;
 			if(data[index] == '\0')
 				break;
 
@@ -469,8 +495,17 @@ public:
 			uint8_t type = data[index] + data[index + 1];
 
 			//advance to start of data
-			while(data[index] != ' ') index++;
-			while(data[index] == ' ') index++;
+			const size_t keyword_start = index;
+			while(data[index] != ' ' && data[index] != '\t' && data[index] != '\n' && data[index] != '\0') index++;
+			const std::string keyword(data + keyword_start, index - keyword_start);
+			while(data[index] == ' ' || data[index] == '\t') index++;
+			if(data[index] == '\n' || data[index] == '\0')
+			{
+				if(keyword == "map_Kd") throw std::runtime_error("map_Kd has no image path in '" + file_path + "'.");
+				if(data[index] == '\n') ++index;
+				continue;
+			}
+			if(type != newmtl && materials.empty()) throw std::runtime_error("Material property before newmtl in '" + file_path + "'.");
 
 			switch(type)
 			{
@@ -537,9 +572,9 @@ public:
 
 			case map_x: //na
 			{
-				if(data[index - 2] == 'd') //map_Kd
+				if(keyword == "map_Kd")
 				{
-					std::string str = swap_path(read_str(data, index), texture_path);
+					std::string str = resolve_asset(read_str(data, index), file_path, texture_path);
 					materials.back().albedo_texture = Texture2D(str, _texture_format);
 					materials.back().use_am = 1;
 				}
@@ -604,12 +639,22 @@ public:
 		for(uint i = 0; i < material_names.size(); ++i)
 		{
 			std::string name = material_names[i];
-			uint new_index = material_index_map[name];
-			material_reassignment_map[i] = new_index;
+			const auto material = material_index_map.find(name);
+			if(material == material_index_map.end()) throw std::runtime_error("Undefined OBJ material '" + name + "' in '" + file_path + "'.");
+			material_reassignment_map[i] = material->second;
 		}
 
-		for(uint i = 0; i < material_indices.size(); ++i)
-			material_indices[i] = material_reassignment_map[material_indices[i]];
+		uint default_material = ~0u;
+		for(auto& index : material_indices)
+		{
+			if(index == ~0u)
+			{
+				if(default_material == ~0u) { default_material = materials.size(); materials.emplace_back(); }
+				index = default_material;
+			}
+			else if(index < material_reassignment_map.size()) index = material_reassignment_map[index];
+			else throw std::runtime_error("OBJ has an invalid material index.");
+		}
 
 		printf("Loaded: %s \n", file_path.c_str());
 
