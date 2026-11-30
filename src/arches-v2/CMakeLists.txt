@@ -100,6 +100,20 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/framebuffer-compl
   add_test(NAME framebuffer-completion COMMAND framebuffer-completion-test)
 endif()
 
+if(BUILD_TESTING)
+  add_executable(texture-traffic-test
+    "tests/texture-traffic.cpp" "units/unit-cache.cpp" "units/unit-cache-base.cpp"
+    "units/unit-stream-cache.cpp" "units/unit-dram.cpp" "simulator/simulator.cpp")
+  target_include_directories(texture-traffic-test PRIVATE $<TARGET_PROPERTY:arches,INCLUDE_DIRECTORIES>)
+  target_compile_definitions(texture-traffic-test PRIVATE $<TARGET_PROPERTY:arches,COMPILE_DEFINITIONS>)
+  target_link_libraries(texture-traffic-test PRIVATE TBB::tbb Threads::Threads arches::ramulator)
+  target_compile_options(texture-traffic-test PRIVATE
+    $<$<AND:$<PLATFORM_ID:Linux>,$<OR:$<CXX_COMPILER_ID:GNU>,$<CXX_COMPILER_ID:Clang>>>:-march=native>)
+  arches_set_output_dirs(texture-traffic-test)
+  arches_copy_runtime_dlls(texture-traffic-test)
+  add_test(NAME texture-traffic COMMAND texture-traffic-test)
+endif()
+
 if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/texture-correctness.cpp")
   add_executable(texture-correctness-test
     "tests/texture-correctness.cpp"
@@ -136,7 +150,7 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/bc1-decoder-timin
   add_test(NAME bc1-decoder-timing COMMAND bc1-decoder-timing-test)
 endif()
 
-if(BUILD_TESTING)
+if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/texture-instrumentation.cpp")
   add_executable(texture-instrumentation-test
     "tests/texture-instrumentation.cpp" "units/unit-texture.cpp" "bc1.cpp" "util/stbi.cpp")
   target_include_directories(texture-instrumentation-test PRIVATE $<TARGET_PROPERTY:arches,INCLUDE_DIRECTORIES>)

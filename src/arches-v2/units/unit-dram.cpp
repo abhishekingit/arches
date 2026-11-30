@@ -1,4 +1,5 @@
 	#include "unit-dram.hpp"
+#include "ramulator2/src/dram_controller/controller.h"
 
 namespace Arches { namespace Units {
 
@@ -25,6 +26,9 @@ UnitDRAMRamulator::UnitDRAMRamulator(Configuration config) : UnitMainMemoryBase(
 
 		_controllers[i].ramulator2_frontend->connect_memory_system(_controllers[i].ramulator2_memorysystem);
 		_controllers[i].ramulator2_memorysystem->connect_frontend(_controllers[i].ramulator2_frontend);
+		if(MemoryTraffic::enabled && !dynamic_cast<MemoryTraffic::ReadObserverSupport*>(
+			_controllers[i].ramulator2_memorysystem->get_ifce<Ramulator::IDRAMController>()))
+			throw std::runtime_error("Memory traffic attribution requires the GenericA DRAM controller; select it or use --texture-traffic-attribution=0.");
 	}
 
 	_clock_ratio = config.clock_ratio;
@@ -94,6 +98,12 @@ bool UnitDRAMRamulator::_load(const MemoryRequest& request, uint channel_index)
 		_free_return_ids.pop();
 	}
 
+	if(MemoryTraffic::enabled)
+	{
+		if(_read_traffic.size() <= return_id) _read_traffic.resize(return_id + 1);
+		_read_traffic[return_id] = {request.traffic, request.paddr};
+	}
+	MemoryTraffic::ReadObserverScope observer(MemoryTraffic::enabled ? this : nullptr);
 	bool enqueue_success = _controllers[channel_index].ramulator2_frontend->receive_external_requests(0, _convert_address(request.paddr), return_id, [this, channel_index](Ramulator::Request& req)
 	{
 		// your read request callback 
@@ -109,11 +119,45 @@ bool UnitDRAMRamulator::_load(const MemoryRequest& request, uint channel_index)
 		MemoryReturn& ret = _returns[return_id];
 		ret = MemoryReturn(request, _data_u8 + request.paddr);
 		log.loads++;
+		if(MemoryTraffic::enabled)
+		{
+			auto& count = log.traffic.by_origin[request.traffic.origin];
+			++count.accepted; count.accepted_bytes += request.size;
+		}
 		if(_load_map[request.paddr]++ == 0) log.unique_loads++;
 		if(_row_map[request.paddr & ~0x1fff]++ == 0) log.unique_rows++;
 	}
+	else if(MemoryTraffic::enabled) _read_traffic[return_id] = {}; // Do not retain lineage for a rejected attempt.
 
 	return enqueue_success;
+}
+
+void UnitDRAMRamulator::forwarded_read(uint32_t return_id)
+{
+	++log.traffic.by_origin[_read_traffic.at(return_id).tag.origin].forwarded;
+}
+
+void UnitDRAMRamulator::physical_read(uint32_t return_id, uint32_t burst_bytes)
+{
+	const auto& read = _read_traffic.at(return_id);
+	auto& count = log.traffic.by_origin[read.tag.origins()];
+	++count.physical; count.physical_bytes += burst_bytes;
+	uint32_t storage = 0;
+	if(_texture_ranges && !_partition_mask)
+	{
+		// Undo partition stripping for each part of the actual aligned burst.
+		paddr_t local = read.address / burst_bytes * burst_bytes;
+		uint32_t remaining = burst_bytes;
+		while(remaining)
+		{
+			const auto chunk = std::min<uint32_t>(remaining, _traffic_partition_stride - local % _traffic_partition_stride);
+			const auto global = (local / _traffic_partition_stride * _traffic_partitions + _traffic_partition) * _traffic_partition_stride + local % _traffic_partition_stride;
+			storage |= _texture_ranges->classify(global, chunk);
+			local += chunk; remaining -= chunk;
+		}
+	}
+	++log.traffic.physical_by_storage[storage];
+	log.traffic.physical_bytes_by_storage[storage] += burst_bytes;
 }
 
 bool UnitDRAMRamulator::_store(const MemoryRequest& request, uint channel_index)
@@ -223,6 +267,11 @@ void UnitDRAMRamulator::clock_fall()
 			#endif
 				_assert(_current_cycle >= ramulator_return.return_cycle);
 				log.bytes_read += ret.size;
+				if(MemoryTraffic::enabled)
+				{
+					auto& count = log.traffic.by_origin[ret.traffic.origins()];
+					++count.returned; count.returned_bytes += ret.size;
+				}
 				_return_network.write(ret, source_index);
 				_free_return_ids.push(ramulator_return.return_id);
 				controller.return_queue.pop();

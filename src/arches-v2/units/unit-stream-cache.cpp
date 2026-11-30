@@ -93,6 +93,7 @@ void UnitStreamCache::_recive_request()
 			request.port = mem_higher_port;
 			mem_higher_request_queue.push(request);
 			log.uncached_requests++;
+			if(MemoryTraffic::enabled) ++log.traffic.by_origin[request.traffic.origin].uncached;
 		}
 		else if(request.type == MemoryRequest::Type::LOAD)
 		{
@@ -107,6 +108,7 @@ void UnitStreamCache::_recive_request()
 				log.bytes_read += request.size;
 				log.data_array_reads++;
 				log.hits++;
+				if(MemoryTraffic::enabled) ++log.traffic.by_origin[request.traffic.origin].hits;
 			}
 			else
 			{
@@ -121,6 +123,7 @@ void UnitStreamCache::_recive_request()
 				request.port = mem_higher_port;
 				mem_higher_request_queue.push(request);
 				log.misses++;
+				if(MemoryTraffic::enabled) ++log.traffic.by_origin[request.traffic.origin].misses;
 			}
 		}
 		else _assert(false);
@@ -188,6 +191,12 @@ bool UnitStreamCache::request_port_write_valid(uint port_index)
 
 void UnitStreamCache::write_request(const MemoryRequest& request)
 {
+	if(MemoryTraffic::enabled && request.type == MemoryRequest::Type::PREFECTH)
+	{
+		auto tagged = request; tagged.traffic = request.traffic.prefetch();
+		_request_network.write(tagged, request.port);
+		return;
+	}
 	_request_network.write(request, request.port);
 }
 

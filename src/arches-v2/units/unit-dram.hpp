@@ -3,6 +3,7 @@
 
 #include "unit-main-memory-base.hpp"
 #include "util/arbitration.hpp"
+#include "ramulator/read-observer.hpp"
 
 
 #include <ramulator2/src/base/base.h>
@@ -18,7 +19,7 @@ typedef unsigned int uint;
 
 namespace Arches { namespace Units {
 
-class UnitDRAMRamulator : public UnitMainMemoryBase
+class UnitDRAMRamulator : public UnitMainMemoryBase, private MemoryTraffic::ReadObserver
 {
 public:
 	struct Configuration
@@ -74,6 +75,12 @@ private:
 
 	std::map<paddr_t, uint> _load_map;
 	std::map<paddr_t, uint> _row_map;
+	struct ReadTraffic { MemoryTraffic::Tag tag; paddr_t address{0}; };
+	std::vector<ReadTraffic> _read_traffic;
+	std::shared_ptr<const MemoryTraffic::TextureRanges> _texture_ranges;
+	uint _traffic_partition{0}, _traffic_partitions{1}, _traffic_partition_stride{1};
+	void physical_read(uint32_t return_id, uint32_t burst_bytes) override;
+	void forwarded_read(uint32_t return_id) override;
 
 public:
 	UnitDRAMRamulator(Configuration config);
@@ -91,6 +98,11 @@ public:
 
 	void print_stats(uint32_t const word_size, cycles_t cycle_count);
 	float total_power();
+	void set_texture_ranges(std::shared_ptr<const MemoryTraffic::TextureRanges> ranges, uint partition, uint partitions, uint stride)
+	{
+		_texture_ranges = std::move(ranges);
+		_traffic_partition = partition; _traffic_partitions = partitions; _traffic_partition_stride = stride;
+	}
 	size_t pending_writes() const
 	{
 		auto is_store = [](const MemoryRequest& request) { return request.type == MemoryRequest::Type::STORE; };
@@ -128,17 +140,20 @@ public:
 			};
 			uint64_t counters[NUM_COUNTERS];
 		};
+		MemoryTraffic::DramLog traffic;
 
 		Log() { reset(); }
 
 		void reset()
 		{
+			traffic = {};
 			for (uint i = 0; i < NUM_COUNTERS; ++i)
 				counters[i] = 0;
 		}
 
 		void accumulate(const Log& other)
 		{
+			traffic.accumulate(other.traffic);
 			for (uint i = 0; i < NUM_COUNTERS; ++i)
 				counters[i] += other.counters[i];
 		}

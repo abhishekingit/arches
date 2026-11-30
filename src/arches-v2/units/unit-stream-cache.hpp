@@ -111,6 +111,7 @@ public:
 			uint64_t counters[NUM_COUNTERS];
 		};
 		std::map<paddr_t, uint64_t> profile_counters;
+		MemoryTraffic::CacheLog traffic;
 
 	public:
 		Log() { reset(); }
@@ -121,10 +122,12 @@ public:
 				counters[i] = 0;
 
 			profile_counters.clear();
+			traffic = {};
 		}
 
 		void accumulate(const Log& other)
 		{
+			traffic.accumulate(other.traffic);
 			for(uint i = 0; i < NUM_COUNTERS; ++i)
 				counters[i] += other.counters[i];
 

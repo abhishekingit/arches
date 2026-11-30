@@ -5,6 +5,7 @@
 #include "isa/registers.hpp"
 #include "dual-streaming-kernel/work-item.hpp"
 #include "util/bit-manipulation.hpp"
+#include "memory-traffic.hpp"
 
 namespace Arches {
 
@@ -45,6 +46,7 @@ struct MemoryRequest
 	Flags flags{};
 	uint16_t port{0};
 	BitStack58 dst{};
+	MemoryTraffic::Tag traffic; // Simulator-only sideband; not hardware tag bits.
 
 	union
 	{
@@ -78,6 +80,7 @@ struct MemoryRequest
 		flags = other.flags;
 		dst = other.dst;
 		port = other.port;
+		traffic = other.traffic;
 		paddr = other.paddr;
 		std::memcpy(data, other.data, other.size);
 		return *this;
@@ -92,6 +95,7 @@ struct MemoryReturn
 	MemoryRequest::Flags flags{};
 	uint16_t port{0};
 	BitStack58 dst{};
+	MemoryTraffic::Tag traffic;
 
 	union
 	{
@@ -123,6 +127,7 @@ struct MemoryReturn
 		flags = request.flags;
 		dst = request.dst;
 		port = request.port;
+		traffic = request.traffic;
 		paddr = request.paddr;
 		if(data) std::memcpy(this->data, data, size);
 	}
@@ -135,6 +140,7 @@ struct MemoryReturn
 		flags = other.flags;
 		dst = other.dst;
 		port = other.port;
+		traffic = other.traffic;
 		paddr = other.paddr;
 		std::memcpy(data, other.data, size);
 		return *this;

@@ -399,6 +399,7 @@ void UnitTexture::clock_rise()
 					goto BREAK_CONTINUE;
 
 			texel_req.type = MemoryRequest::Type::LOAD;
+			if(MemoryTraffic::enabled) texel_req.traffic.origin = MemoryTraffic::TEXTURE_DEMAND;
 			texel_req.paddr = block_addr;
 			texel_req.size = 32;
 			texel_req.port = cache_port;

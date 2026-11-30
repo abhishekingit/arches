@@ -79,6 +79,7 @@ protected:
 	struct MSHR //Miss Status Handling Register
 	{
 		std::queue<MemoryRequest> subentries;
+		std::shared_ptr<MemoryTraffic::Lineage> traffic;
 		MSHR() = default;
 	};
 
@@ -107,6 +108,7 @@ protected:
 	uint _num_subentries;
 	bool _block_prefetch;
 	bool _miss_alloc;
+	std::vector<std::shared_ptr<MemoryTraffic::Lineage>> _closed_traffic;
 
 	uint _get_bank(paddr_t addr)
 	{
@@ -141,6 +143,7 @@ public:
 			uint64_t counters[NUM_COUNTERS];
 		};
 		std::map<paddr_t, uint64_t> profile_counters;
+		MemoryTraffic::CacheLog traffic;
 
 	public:
 		Log() { reset(); }
@@ -151,10 +154,12 @@ public:
 				counters[i] = 0;
 
 			profile_counters.clear();
+			traffic = {};
 		}
 
 		void accumulate(const Log& other)
 		{
+			traffic.accumulate(other.traffic);
 			for(uint i = 0; i < NUM_COUNTERS; ++i)
 				counters[i] += other.counters[i];
 

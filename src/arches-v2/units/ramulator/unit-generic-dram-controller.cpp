@@ -1,9 +1,10 @@
 #include "ramulator2/src/dram_controller/controller.h"
 #include "ramulator2/src/memory_system/memory_system.h"
+#include "read-observer.hpp"
 
 namespace Ramulator {
 
-class GenericDRAMControllerA final : public IDRAMController, public Implementation {
+class GenericDRAMControllerA final : public IDRAMController, public Implementation, public Arches::MemoryTraffic::ReadObserverSupport {
   RAMULATOR_REGISTER_IMPLEMENTATION(IDRAMController, GenericDRAMControllerA, "GenericA", "A generic DRAM controller for Arches.");
   private:
     std::deque<Request> pending;          // A queue for read requests that are about to finish (callback after RL)
@@ -129,6 +130,8 @@ class GenericDRAMControllerA final : public IDRAMController, public Implementati
 
     bool send(Request& req) override {
       req.final_command = m_dram->m_request_translations(req.type_id);
+	  if (req.type_id == Request::Type::Read)
+	    req.m_payload = Arches::MemoryTraffic::current_read_observer;
 
       // switch (req.type_id) {
       //   case Request::Type::Read: {
@@ -155,6 +158,7 @@ class GenericDRAMControllerA final : public IDRAMController, public Implementati
           req.depart = m_clk + 1;
           pending.push_back(req);
           s_num_read_reqs++;
+		  if (req.m_payload) static_cast<Arches::MemoryTraffic::ReadObserver*>(req.m_payload)->forwarded_read(req.source_id);
           return true;
         }
       }
@@ -251,6 +255,9 @@ class GenericDRAMControllerA final : public IDRAMController, public Implementati
         // If we are issuing the last command, set depart clock cycle and move the request to the pending queue
         if (req_it->command == req_it->final_command) {
           if (req_it->type_id == Request::Type::Read) {
+			if (req_it->m_payload)
+			  static_cast<Arches::MemoryTraffic::ReadObserver*>(req_it->m_payload)->physical_read(req_it->source_id,
+			    m_dram->m_internal_prefetch_size * m_dram->m_channel_width / 8);
             req_it->depart = m_clk + m_dram->m_read_latency;
             pending.push_back(*req_it);
           } else if (req_it->type_id == Request::Type::Write) {

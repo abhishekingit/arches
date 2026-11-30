@@ -150,6 +150,7 @@ typedef Units::TRaX::UnitRTCore<rtm::CWBVH::Node, PrimBlocks> UnitRTCore;
 
 struct TextureStorageSummary
 {
+	MemoryTraffic::TextureRanges ranges;
 	uint64_t materials{0}, logical_rgba{0}, allocated_rgba{0}, bc1_payload{0};
 	uint64_t rgba_alignment{0}, bc1_alignment{0}, selected_payload{0}, selected_alignment{0};
 	uint32_t preview_material{~0u};
@@ -323,6 +324,8 @@ static TRaXKernelArgs initilize_buffers(Units::UnitMainMemoryBase** drams, const
 			fprintf(stderr, "Error: unsupported texture format %u.\n", static_cast<uint32_t>(texture_format));
 			exit(EXIT_FAILURE);
 		}
+		storage.ranges.ranges.emplace_back(reinterpret_cast<paddr_t>(device_texture.texels),
+			reinterpret_cast<paddr_t>(device_texture.texels) + device_texture.storage_bytes());
 	}
 	print_header("Texture Storage Footprint");
 	storage.print();
@@ -337,6 +340,7 @@ static TRaXKernelArgs initilize_buffers(Units::UnitMainMemoryBase** drams, const
 
 static bool run_sim_trax(SimulationConfig& sim_config)
 {
+	MemoryTraffic::enabled = sim_config.get_int("texture-traffic-attribution") != 0;
 	const TextureFormat texture_format = sim_config.get_texture_format();
 	const std::string texture_filter = sim_config.get_string("texture-filter");
 	Units::UnitTexture::FilterMode filter_mode;
@@ -662,6 +666,11 @@ static bool run_sim_trax(SimulationConfig& sim_config)
 
 	TextureStorageSummary texture_storage;
 	TRaXKernelArgs kernel_args = initilize_buffers((Units::UnitMainMemoryBase**)drams.data(), xbar, heap_address, sim_config, partition_stride, vec_mem.size(), texture_storage);
+	if(MemoryTraffic::enabled)
+	{
+		auto ranges = std::make_shared<const MemoryTraffic::TextureRanges>(texture_storage.ranges);
+		for(uint i=0; i<drams.size(); ++i) drams[i]->set_texture_ranges(ranges,i,num_partitions,partition_stride);
+	}
 	heap_address = align_to(partition_stride, heap_address);
 
 	for(size_t addr = 0; addr < vec_mem.size(); addr += partition_stride)
@@ -858,6 +867,16 @@ static bool run_sim_trax(SimulationConfig& sim_config)
 			static_cast<unsigned long long>(simulator.current_cycle - delta), static_cast<unsigned long long>(simulator.current_cycle));
 		tu_delta_log.print(delta, tus.size());
 		printf("TEXTURE_INTERVAL_END\n");
+		if(MemoryTraffic::enabled)
+		{
+			printf("MEMORY_TRAFFIC_INTERVAL_BEGIN start=%llu end=%llu\n",
+				static_cast<unsigned long long>(simulator.current_cycle-delta),static_cast<unsigned long long>(simulator.current_cycle));
+			l1d_delta_log.traffic.print("L1"); l2_delta_log.traffic.print("L2"); dram_delta_log.traffic.print();
+			printf("traffic.interval_reconciled=%s\n", l1d_delta_log.traffic.reconciles(l1d_delta_log.hits,l1d_delta_log.half_misses,l1d_delta_log.misses,l1d_delta_log.uncached_requests) &&
+				l2_delta_log.traffic.reconciles(l2_delta_log.hits,l2_delta_log.half_misses,l2_delta_log.misses,l2_delta_log.uncached_requests) &&
+				dram_delta_log.traffic.reconciles(dram_delta_log.loads,dram_delta_log.bytes_read,false) ? "yes" : "no");
+			printf("MEMORY_TRAFFIC_INTERVAL_END\n");
+		}
 		
 		if(!rtcs.empty())
 		{
@@ -927,18 +946,18 @@ static bool run_sim_trax(SimulationConfig& sim_config)
 		total_power += dram->total_power();
 	}
 	print_header("DRAM");
-	delta_log(dram_log, drams);
+	const auto dram_tail = delta_log(dram_log, drams);
 	printf("DRAM Read: %.1f GB/s (%.2f%%)\n", (float)dram_log.bytes_read / frame_time_ns, 100.0f * dram_log.bytes_read / frame_cycles / peak_dram_bandwidth);
 	dram_log.print(frame_cycles);
 
 	print_header("L2$");
-	delta_log(l2_log, l2s);
+	const auto l2_tail = delta_log(l2_log, l2s);
 	printf(" L2$ Read: %.1f B/clk (%.2f%%)\n", (float)l2_log.bytes_read / frame_cycles, 100.0f * l2_log.bytes_read / frame_cycles / peak_l2_bandwidth);
 	l2_log.print(frame_cycles);
 	total_power += l2_log.print_power(l2_power_config, frame_time);
 
 	print_header("L1d$");
-	delta_log(l1d_log, l1ds);
+	const auto l1d_tail = delta_log(l1d_log, l1ds);
 	printf("L1d$ Read: %.1f B/clk (%.2f%%)\n", (float)l1d_log.bytes_read / frame_cycles, 100.0 * l1d_log.bytes_read / frame_cycles / peak_l1d_bandwidth);
 	l1d_log.print(frame_cycles);
 	total_power += l1d_log.print_power(l1d_power_config, frame_time);
@@ -952,6 +971,16 @@ static bool run_sim_trax(SimulationConfig& sim_config)
 		texture_tail.print(tail_cycles, tus.size());
 		printf("TEXTURE_INTERVAL_END\n");
 	}
+	if(MemoryTraffic::enabled && delta && frame_cycles % delta)
+	{
+		printf("MEMORY_TRAFFIC_INTERVAL_BEGIN start=%llu end=%llu\n",
+			static_cast<unsigned long long>(frame_cycles-frame_cycles%delta),static_cast<unsigned long long>(frame_cycles));
+		l1d_tail.traffic.print("L1"); l2_tail.traffic.print("L2"); dram_tail.traffic.print();
+		printf("traffic.interval_reconciled=%s\n", l1d_tail.traffic.reconciles(l1d_tail.hits,l1d_tail.half_misses,l1d_tail.misses,l1d_tail.uncached_requests) &&
+			l2_tail.traffic.reconciles(l2_tail.hits,l2_tail.half_misses,l2_tail.misses,l2_tail.uncached_requests) &&
+			dram_tail.traffic.reconciles(dram_tail.loads,dram_tail.bytes_read,false) ? "yes" : "no");
+		printf("MEMORY_TRAFFIC_INTERVAL_END\n");
+	}
 	print_header("Texture Compression Summary");
 	printf("TEXTURE_COMPRESSION_SUMMARY_BEGIN\n");
 	printf("texture.format=%s texture.filter=%s decoder.mode=%s decoder.latency=%d decoder.initiation_interval=%d decoder.queue_capacity=%d\n",
@@ -963,6 +992,18 @@ static bool run_sim_trax(SimulationConfig& sim_config)
 	printf("memory.dram_read_bytes_all_clients=%llu memory.dram_written_bytes_all_clients=%llu\n",
 		static_cast<unsigned long long>(dram_log.bytes_read), static_cast<unsigned long long>(dram_log.bytes_written));
 	printf("memory.traffic_scope=texture_cache_requests_are_not_DRAM_traffic; DRAM_counts_include_all_clients\n");
+	printf("traffic.enabled=%u\n", MemoryTraffic::enabled ? 1u : 0u);
+	const bool traffic_balanced = !MemoryTraffic::enabled ||
+		(l1d_log.traffic.reconciles(l1d_log.hits,l1d_log.half_misses,l1d_log.misses,l1d_log.uncached_requests) &&
+		 l2_log.traffic.reconciles(l2_log.hits,l2_log.half_misses,l2_log.misses,l2_log.uncached_requests) &&
+		 dram_log.traffic.reconciles(dram_log.loads,dram_log.bytes_read,true));
+	if(MemoryTraffic::enabled)
+	{
+		printf("traffic.scope=architecture_totals cache_origin=initiator physical_origin=known_dependents_at_command_issue\n");
+		printf("traffic.uploaded_texture_ranges=%zu\n", texture_storage.ranges.ranges.size());
+		l1d_log.traffic.print("L1"); l2_log.traffic.print("L2"); dram_log.traffic.print();
+		printf("traffic.reconciled=%s\n", traffic_balanced ? "yes" : "no");
+	}
 	const bool texture_accounting_balanced = tu_log.accounting_balanced() && tu_log.stats.unit_cycles == frame_cycles * tus.size();
 	printf("texture.accounting_balanced=%s\n", texture_accounting_balanced ? "yes" : "no");
 	printf("TEXTURE_COMPRESSION_SUMMARY_END\n");
@@ -1007,7 +1048,7 @@ static bool run_sim_trax(SimulationConfig& sim_config)
 	printf("Framebuffer completeness: expected=%u written=%zu unwritten=%zu\n", kernel_args.framebuffer_size,
 		written_pixels, kernel_args.framebuffer_size - written_pixels);
 	const bool complete = written_pixels == kernel_args.framebuffer_size && !pending_work && live_threads == 0 &&
-		halted_threads == tps.size() * num_threads && texture_accounting_balanced;
+		halted_threads == tps.size() * num_threads && texture_accounting_balanced && traffic_balanced;
 	if(!complete) fprintf(stderr, "Error: simulation, framebuffer, or texture accounting is incomplete; see completion diagnostics and Texture Compression Summary.\n");
 
 	stbi_flip_vertically_on_write(true);

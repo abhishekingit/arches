@@ -96,6 +96,7 @@ void UnitCache::_recive_return()
 
 					if(mshr.subentries.empty())
 					{
+						if(MemoryTraffic::enabled) _closed_traffic.push_back(mshr.traffic);
 						mem_higher->read_return(slice.mem_higher_port);
 						slice.mshrs.erase(sector_addr); //free mshr
 					}
@@ -145,6 +146,7 @@ void UnitCache::_recive_request()
 				request.port = slice.mem_higher_port;
 				slice.mem_higher_request_queue.push(request);
 				log.uncached_requests++;
+				if(MemoryTraffic::enabled) ++log.traffic.by_origin[request.traffic.origin].uncached;
 			}
 			else if(request.type == MemoryRequest::Type::LOAD)
 			{
@@ -158,6 +160,7 @@ void UnitCache::_recive_request()
 					bank.return_queue.write(MemoryReturn(request, sector_data + sector_offset));
 					log.data_array_reads++;
 					log.hits++;
+					if(MemoryTraffic::enabled) ++log.traffic.by_origin[request.traffic.origin].hits;
 				}
 				else
 				{
@@ -175,7 +178,7 @@ void UnitCache::_recive_request()
 		//Proccess misses
 		slice.miss_network.clock();
 		if(!slice.miss_network.is_read_valid(0)) continue;
-		const MemoryRequest& miss = slice.miss_network.peek(0);
+		const MemoryRequest miss = slice.miss_network.peek(0); // Retain metadata after the queue pop.
 
 		//Try to fetch an mshr for the line or allocate a new mshr for the line
 		bool request_sector = false;
@@ -192,6 +195,11 @@ void UnitCache::_recive_request()
 		MSHR& mshr = slice.mshrs[sector_addr];
 		if(mshr.subentries.size() < _num_subentries)
 		{
+			if(MemoryTraffic::enabled)
+			{
+				if(!mshr.traffic) mshr.traffic = std::make_shared<MemoryTraffic::Lineage>(0);
+				miss.traffic.merge_into(mshr.traffic);
+			}
 			mshr.subentries.push(miss);
 			slice.miss_network.read(0);
 			if(request_sector)
@@ -201,10 +209,16 @@ void UnitCache::_recive_request()
 				mshr_fill_req.paddr = sector_addr;
 				mshr_fill_req.size = _sector_size;
 				mshr_fill_req.port = slice.mem_higher_port;
+				if(MemoryTraffic::enabled) mshr_fill_req.traffic = {miss.traffic.origin, mshr.traffic};
 				slice.mem_higher_request_queue.push(mshr_fill_req);
 				log.misses++;
+				if(MemoryTraffic::enabled) ++log.traffic.by_origin[miss.traffic.origin].misses;
 			}
-			else log.half_misses++;
+			else
+			{
+				++log.half_misses;
+				if(MemoryTraffic::enabled) ++log.traffic.by_origin[miss.traffic.origin].half_misses;
+			}
 		}
 
 		if(_block_prefetch)
@@ -216,11 +230,18 @@ void UnitCache::_recive_request()
 				if(slice.mshrs.find(sector_addr) == slice.mshrs.end())
 				{
 					slice.mshrs.insert({sector_addr, MSHR()});
+					if(MemoryTraffic::enabled)
+						slice.mshrs[sector_addr].traffic = std::make_shared<MemoryTraffic::Lineage>(miss.traffic.prefetch().origin);
 					MemoryRequest mshr_fill_req;
 					mshr_fill_req.type = MemoryRequest::Type::LOAD;
 					mshr_fill_req.paddr = sector_addr;
 					mshr_fill_req.size = _sector_size;
 					mshr_fill_req.port = slice.mem_higher_port;
+					if(MemoryTraffic::enabled)
+					{
+						mshr_fill_req.traffic = {miss.traffic.prefetch().origin, slice.mshrs[sector_addr].traffic};
+						++log.traffic.by_origin[mshr_fill_req.traffic.origins()].prefetches;
+					}
 					slice.mem_higher_request_queue.push(mshr_fill_req);
 				}
 			}
@@ -270,6 +291,9 @@ void UnitCache::clock_rise()
 
 void UnitCache::clock_fall()
 {
+	// Snapshot closure provenance after all groups' rise-phase merges finish.
+	for(const auto& lineage : _closed_traffic) ++log.traffic.by_origin[lineage->origins()].fills_closed;
+	_closed_traffic.clear();
 	_send_request();
 
 	for(uint s = 0; s < _slices.size(); ++s)
@@ -302,6 +326,12 @@ bool UnitCache::request_port_write_valid(uint port_index)
 
 void UnitCache::write_request(const MemoryRequest& request)
 {
+	if(MemoryTraffic::enabled && request.type == MemoryRequest::Type::PREFECTH)
+	{
+		auto tagged = request; tagged.traffic = request.traffic.prefetch();
+		_request_network.write(tagged, request.port);
+		return;
+	}
 	_request_network.write(request, request.port);
 }
 

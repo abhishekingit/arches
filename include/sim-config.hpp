@@ -76,6 +76,7 @@ public:
 		set_param("dataset-dir", default_dataset_dir());
 		set_param("scene-name", "sponza");
 		set_param("texture-format", "rgba8");
+		set_param("texture-traffic-attribution", 1);
 		set_param("bc1-decoder-latency", 1);
 		set_param("bc1-decoder-initiation-interval", 4);
 		set_param("bc1-decoder-queue-capacity", 16);
@@ -105,6 +106,8 @@ public:
 
 		get_texture_format(); // Validate the shared option before initializing a scene.
 		validate_bc1_decoder();
+		if(get_int("texture-traffic-attribution") != 0 && get_int("texture-traffic-attribution") != 1)
+			throw std::runtime_error("--texture-traffic-attribution must be 0 or 1.");
 		set_param("arch-id", index_of(arch_names, get_string("arch-name"), "arch-name"));
 
 		int scene_id = -1;
