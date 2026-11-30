@@ -65,6 +65,24 @@ private:
 		MemoryRequest req;
 	};
 
+	struct BC1DecodeJob {
+		Sample sample;
+		uint64_t ready_cycle = 0;
+		uint32_t block_count = 0;
+	};
+
+	static constexpr uint64_t BC1_DECODE_LATENCY = 1;
+	//static constexpr uint32_t BC1_BLOCKS_PER_CYCLE = 1;
+	static constexpr uint64_t BC1_DECODE_CYCLES_PER_BLOCK = 4;
+	static constexpr size_t BC1_DECODE_QUEUE_CAPACITY = 16;
+
+	std::deque<BC1DecodeJob> _bc1_decode_queue;
+
+	uint64_t _texture_cycle = 0;
+	uint64_t _bc1_decoder_next_issue_cycle = 0;
+
+	uint32_t count_unique_bc1_blocks(const Sample& sample) const;
+
 	std::unordered_map<uint64_t, Sample> _pending_samples;
 	std::queue<MemoryRequest> _texel_fill_queue;
 	LatencyFIFO<Sample> _filter_pipline;
@@ -106,7 +124,7 @@ public:
 
 	class Log
 	{
-		const static uint NUM_COUNTERS = 4;
+		const static uint NUM_COUNTERS = 7;
 
 	public:
 		union
@@ -115,6 +133,14 @@ public:
 			{
 				uint64_t texels;
 				uint64_t loads;
+
+				uint64_t bc1_decode_samples;
+				uint64_t bc1_blocks_decoded;
+				uint64_t bc1_decoder_busy_cycles;
+				uint64_t bc1_decoder_stall_cycles;
+
+
+				uint64_t bc1_decoder_queue_max;
 			};
 			uint64_t counters[NUM_COUNTERS];
 		};
@@ -130,14 +156,30 @@ public:
 
 		void accumulate(const Log& other)
 		{
-			for(uint i = 0; i < NUM_COUNTERS; ++i)
-				counters[i] += other.counters[i];
+			texels += other.texels;
+			loads += other.loads;
+
+			bc1_decode_samples += other.bc1_decode_samples;
+			bc1_blocks_decoded += other.bc1_blocks_decoded;
+			bc1_decoder_busy_cycles += other.bc1_decoder_busy_cycles;
+			bc1_decoder_stall_cycles += other.bc1_decoder_stall_cycles;
+
+			bc1_decoder_queue_max = std::max(
+				bc1_decoder_queue_max,
+				other.bc1_decoder_queue_max);
+
 		}
 
 		void print(cycles_t cycles, uint units = 1)
 		{
 			printf("Texels: %lld\n", texels / units);
 			printf("Loads: %lld\n", loads / units);
+
+			printf("BC1 Decode samples: %lld\n", bc1_decode_samples / units);
+			printf("BC1 Blocks decoded: %lld\n", bc1_blocks_decoded / units);
+			printf("BC1 Decoder busy cycles: %lld\n", bc1_decoder_busy_cycles / units);
+			printf("BC1 Decoder stall cycles: %lld\n", bc1_decoder_stall_cycles / units);
+			printf("BC1 Decoder queue max: %lld\n", bc1_decoder_queue_max);
 		}
 	}
 	log;

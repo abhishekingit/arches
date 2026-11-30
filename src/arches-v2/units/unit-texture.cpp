@@ -2,11 +2,42 @@
 
 namespace Arches { namespace Units {
 
+uint32_t UnitTexture::count_unique_bc1_blocks(const Sample& sample) const {
+	_assert(sample.format == TextureFormat::BC1);
+
+	paddr_t unique_blocks[8];
+	uint32_t unique_count = 0;
+
+	for (uint32_t i = 0; i < sample.num_texels; i++) {
+		bool already_seen = false;
+
+		for (uint32_t j = 0; j < unique_count; j++) {
+			if (unique_blocks[j] == sample.texel_addrs[i]) {
+				already_seen = true;
+				break;
+			}
+		}
+		if (!already_seen) {
+			unique_blocks[unique_count] = sample.texel_addrs[i];
+			unique_count++;
+		}
+	}
+	return unique_count;
+}
+
 void UnitTexture::clock_rise()
 {
+	_texture_cycle++;
 	_request_network.clock();
 
-	if(_filter_pipline.is_write_valid() && cache->return_port_read_valid(cache_port))
+	const bool bc1_decoder_queue_full =	_bc1_decode_queue.size() >= BC1_DECODE_QUEUE_CAPACITY;
+
+	if (bc1_decoder_queue_full && cache->return_port_read_valid(cache_port)) {
+		log.bc1_decoder_stall_cycles++;
+	}
+
+
+	if(_filter_pipline.is_write_valid() && !bc1_decoder_queue_full && cache->return_port_read_valid(cache_port))
 	{
 		MemoryReturn ret = cache->read_return(cache_port);
 		auto sample_it = _pending_samples.find(ret.dst.raw);
@@ -35,7 +66,33 @@ void UnitTexture::clock_rise()
 		
 		if(sample.pending_texel_mask == 0)
 		{
-			_filter_pipline.write(sample);
+			if (sample.format == TextureFormat::BC1) {
+				const uint32_t block_count = count_unique_bc1_blocks(sample);
+				const uint64_t start_cycle = std::max(_texture_cycle, _bc1_decoder_next_issue_cycle);
+
+				const uint64_t service_cycles = block_count * BC1_DECODE_CYCLES_PER_BLOCK;
+
+				BC1DecodeJob job;
+				job.sample = sample;
+				job.block_count = block_count;
+				job.ready_cycle = start_cycle + service_cycles - 1 + BC1_DECODE_LATENCY;
+
+				_bc1_decoder_next_issue_cycle = start_cycle + service_cycles;
+
+				//_assert(_bc1_decode_queue.size() < BC1_DECODE_QUEUE_CAPACITY);
+				_bc1_decode_queue.push_back(job);
+
+				log.bc1_decode_samples++;
+				log.bc1_blocks_decoded += block_count;
+				log.bc1_decoder_busy_cycles += service_cycles;
+
+				log.bc1_decoder_queue_max = std::max(log.bc1_decoder_queue_max, static_cast<uint64_t>(_bc1_decode_queue.size()));
+
+			}
+			else {
+				_filter_pipline.write(sample);
+			}
+			
 			_pending_samples.erase(sample_it);
 		}
 	}
@@ -133,6 +190,16 @@ void UnitTexture::clock_rise()
 
 			blocks[block_cnt++] = block_addr;
 		BREAK_CONTINUE:;
+		}
+	}
+
+	if (!_bc1_decode_queue.empty() && _bc1_decode_queue.front().ready_cycle <= _texture_cycle) {
+		if (_filter_pipline.is_write_valid()) {
+			_filter_pipline.write(_bc1_decode_queue.front().sample);
+			_bc1_decode_queue.pop_front();
+		}
+		else {
+			log.bc1_decoder_stall_cycles++;
 		}
 	}
 
