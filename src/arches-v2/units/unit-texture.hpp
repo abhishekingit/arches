@@ -89,6 +89,30 @@ private:
 	uint64_t _texture_cycle = 0;
 	uint64_t _bc1_decoder_next_issue_cycle = 0;
 
+	// Statistics-only state; never used to gate simulated work. Tick timestamps
+	// distinguish rise (2*cycle) from fall (2*cycle+1), so half cycles are exact.
+	struct SampleTiming
+	{
+		uint64_t accepted, ingested{0}, memory_done{0}, decode_start{0}, decode_ready{0}, filter_entered{0}, emitted{0};
+		uint32_t blocks{0};
+	};
+	std::unordered_map<uint64_t, SampleTiming> _sample_timings;
+	struct IssueWindow { uint64_t start, end; };
+	struct CompletionWindow { uint64_t next; uint32_t remaining; };
+	std::deque<IssueWindow> _issue_statistics;
+	std::deque<CompletionWindow> _completion_statistics;
+	uint64_t _decoder_blocks_in_flight{0};
+	bool _queue_full_stall{false}, _decoder_filter_stall{false};
+	uint64_t _statistics_cycle() const { return simulator ? uint64_t(simulator->current_cycle) + 1 : _texture_cycle; }
+
+	static uint64_t sample_key(const BitStack58& dst, uint port)
+	{
+		auto key = dst;
+		key.push(port, 8);
+		return key.raw;
+	}
+	void _clock_statistics();
+
 	uint32_t count_unique_bc1_blocks(const Sample& sample) const;
 	void _read_fill_return();
 
@@ -140,7 +164,11 @@ public:
 
 	void write_request(const MemoryRequest& request) override
 	{
+		const auto inserted = _sample_timings.emplace(sample_key(request.dst, request.port), SampleTiming{2 * _statistics_cycle() + 1});
+		if(!inserted.second) texture_error("Texture request reused a destination before its return was consumed.");
 		_request_network.write(request, request.port);
+		++log.stats.samples_accepted;
+		log.samples_in_flight_max = std::max(log.samples_in_flight_max, uint64_t(_sample_timings.size()));
 	}
 
 	bool return_port_read_valid(uint port_index) override
@@ -153,10 +181,7 @@ public:
 		return _return_network.peek(port_index);
 	}
 
-	const MemoryReturn read_return(uint port_index) override
-	{
-		return _return_network.read(port_index);
-	}
+	const MemoryReturn read_return(uint port_index) override;
 
 	class Log
 	{
@@ -178,45 +203,29 @@ public:
 
 				uint64_t bc1_decoder_queue_max;
 			};
-			uint64_t counters[NUM_COUNTERS];
+			uint64_t counters[NUM_COUNTERS]{};
 		};
 
-	public:
-		Log() { reset(); }
-
-		void reset()
+		// Every field in this group is additive, including the histograms.
+		struct Totals
 		{
-			for(uint i = 0; i < NUM_COUNTERS; ++i)
-				counters[i] = 0;
-		}
+			uint64_t unit_cycles, samples_accepted, samples_completed, logical_texels;
+			uint64_t cache_requests_issued, cache_requests_returned, cache_bytes_requested, cache_bytes_returned;
+			uint64_t bc1_blocks_scheduled, bc1_blocks_completed, bc1_samples_completed;
+			uint64_t bc1_samples_by_blocks[4], bc1_completed_by_blocks[4];
+			uint64_t latency_ticks, frontend_ticks, memory_ticks, decoder_queue_ticks, decode_ticks;
+			uint64_t decoder_filter_ticks, filter_ticks, return_ticks;
+			uint64_t queue_full_cycles, decoder_filter_cycles, decoder_stalled_cycles;
+			uint64_t decoder_issue_busy_cycles, decoder_blocks_issued, decoder_pipeline_cycles, decoder_active_cycles;
+			uint64_t issue_slot_wait_cycles, decoder_queue_occupancy_sum, decoder_in_flight_sum;
+		};
+		Totals stats{};
+		uint64_t sample_latency_max_ticks{0}, samples_in_flight_max{0}, decoder_in_flight_max{0};
 
-		void accumulate(const Log& other)
-		{
-			texels += other.texels;
-			loads += other.loads;
-
-			bc1_decode_samples += other.bc1_decode_samples;
-			bc1_blocks_decoded += other.bc1_blocks_decoded;
-			bc1_decoder_busy_cycles += other.bc1_decoder_busy_cycles;
-			bc1_decoder_stall_cycles += other.bc1_decoder_stall_cycles;
-
-			bc1_decoder_queue_max = std::max(
-				bc1_decoder_queue_max,
-				other.bc1_decoder_queue_max);
-
-		}
-
-		void print(cycles_t cycles, uint units = 1)
-		{
-			printf("Texels: %lld\n", texels / units);
-			printf("Loads: %lld\n", loads / units);
-
-			printf("BC1 Decode samples: %lld\n", bc1_decode_samples / units);
-			printf("BC1 Blocks decoded: %lld\n", bc1_blocks_decoded / units);
-			printf("BC1 Decoder busy cycles: %lld\n", bc1_decoder_busy_cycles / units);
-			printf("BC1 Decoder stall cycles: %lld\n", bc1_decoder_stall_cycles / units);
-			printf("BC1 Decoder queue max: %lld\n", bc1_decoder_queue_max);
-		}
+		void reset() { *this = Log{}; }
+		void accumulate(const Log& other);
+		bool accounting_balanced() const;
+		void print(cycles_t cycles, uint units = 1) const;
 	}
 	log;
 };

@@ -31,4 +31,12 @@ rtm::vec4 decode_bc1_texture_texel(const BC1Texture& bc1_texture, uint32_t x, ui
 
 
 void test_bc1_solid_color();
-void test_bc1_texture(const Texture2D& texture);
+struct BC1Quality
+{
+	uint64_t texels{0};
+	double rgb_squared_error_sum{0};
+	double rgb_sse_per_texel() const { return texels ? rgb_squared_error_sum / texels : 0; }
+	double rgb_mse_per_channel() const { return texels ? rgb_squared_error_sum / (3.0 * texels) : 0; }
+};
+
+BC1Quality test_bc1_texture(const Texture2D& texture);

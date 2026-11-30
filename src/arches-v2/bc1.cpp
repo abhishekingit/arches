@@ -196,7 +196,7 @@ rtm::vec4 decode_bc1_texture_texel(const BC1Texture& bc1_texture, uint32_t x, ui
 	return decode_bc1_texel(bc1_texture.blocks[block_index], local_texel_index);
 }
 
-void test_bc1_texture(const Texture2D& texture) {
+BC1Quality test_bc1_texture(const Texture2D& texture) {
 	BC1Texture bc1_texture = encode_bc1_texture(texture);
 
 	uint32_t width = static_cast<uint32_t>(texture.width);
@@ -248,16 +248,17 @@ void test_bc1_texture(const Texture2D& texture) {
 		}
 	}
 
-	double mse = total_squared_error / (static_cast<double>(width) * height);
+	const BC1Quality quality{uint64_t(width) * height, total_squared_error};
 
 	double compression_ratio = static_cast<double>(raw_bytes) / bc1_bytes;
 
 	fprintf(stderr,
-		"BC1 texture: %u x %u | raw: %zu B | BC1: %zu B | ratio: %.2fx | MSE: %.8f\n",
-		width, height, raw_bytes, bc1_bytes, compression_ratio, mse);
+		"BC1 texture: %u x %u | allocated RGBA8: %zu B | BC1: %zu B | allocated ratio: %.2fx | RGB_SSE_per_texel: %.8f | RGB_MSE_per_channel: %.8f\n",
+		width, height, raw_bytes, bc1_bytes, compression_ratio, quality.rgb_sse_per_texel(), quality.rgb_mse_per_channel());
 
 	stbi_write_png("bc1_reference_leaf.png", static_cast<int>(width), static_cast<int>(height), 4, reference_pixels.data(), static_cast<int>(width * 4));
 
 	stbi_write_png("bc1_texture_preview_leaf.png", static_cast<int>(width), static_cast<int>(height), 4, bc1_preview_pixels.data(), static_cast<int>(width * 4));
+	return quality;
 
 }

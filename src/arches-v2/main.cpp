@@ -148,7 +148,37 @@ typedef Units::UnitCache UnitL1Cache;
 typedef rtm::FTB PrimBlocks;
 typedef Units::TRaX::UnitRTCore<rtm::CWBVH::Node, PrimBlocks> UnitRTCore;
 
-static TRaXKernelArgs initilize_buffers(Units::UnitMainMemoryBase** drams, const Units::UnitCrossbar& xbar, paddr_t& heap_address, const SimulationConfig& sim_config, uint page_size, size_t capacity)
+struct TextureStorageSummary
+{
+	uint64_t materials{0}, logical_rgba{0}, allocated_rgba{0}, bc1_payload{0};
+	uint64_t rgba_alignment{0}, bc1_alignment{0}, selected_payload{0}, selected_alignment{0};
+	uint32_t preview_material{~0u};
+	BC1Quality preview_quality;
+
+	void print() const
+	{
+		printf("texture_storage.scope=per_material_upload_instances\n");
+		printf("texture_storage.textured_materials=%llu\n", static_cast<unsigned long long>(materials));
+		printf("texture_storage.logical_rgba8_bytes=%llu\n", static_cast<unsigned long long>(logical_rgba));
+		printf("texture_storage.allocated_rgba8_payload_bytes=%llu\n", static_cast<unsigned long long>(allocated_rgba));
+		printf("texture_storage.rgba8_padding_bytes=%llu\n", static_cast<unsigned long long>(allocated_rgba - logical_rgba));
+		printf("texture_storage.bc1_block_payload_bytes=%llu\n", static_cast<unsigned long long>(bc1_payload));
+		printf("texture_storage.selected_payload_bytes=%llu\n", static_cast<unsigned long long>(selected_payload));
+		printf("texture_storage.selected_alignment_bytes=%llu\n", static_cast<unsigned long long>(selected_alignment));
+		printf("texture_storage.selected_allocation_bytes=%llu\n", static_cast<unsigned long long>(selected_payload + selected_alignment));
+		printf("texture_storage.projected_rgba8_alignment_bytes=%llu\n", static_cast<unsigned long long>(rgba_alignment));
+		printf("texture_storage.projected_bc1_alignment_bytes=%llu\n", static_cast<unsigned long long>(bc1_alignment));
+		printf("texture_storage.logical_rgba8_to_bc1_payload_ratio=%.6f\n", bc1_payload ? double(logical_rgba) / bc1_payload : 0.0);
+		printf("texture_storage.allocated_rgba8_to_bc1_payload_ratio=%.6f\n", bc1_payload ? double(allocated_rgba) / bc1_payload : 0.0);
+		printf("texture_storage.aligned_rgba8_to_bc1_ratio=%.6f\n", bc1_payload + bc1_alignment ? double(allocated_rgba + rgba_alignment) / (bc1_payload + bc1_alignment) : 0.0);
+		if(preview_quality.texels)
+			printf("codec.quality_scope=single_preview_material material=%u texels=%llu rgb_sse_per_texel=%.10f rgb_mse_per_channel=%.10f\n",
+				preview_material, static_cast<unsigned long long>(preview_quality.texels), preview_quality.rgb_sse_per_texel(), preview_quality.rgb_mse_per_channel());
+		else printf("codec.quality_scope=not_evaluated (no full-scene RGB MSE is claimed)\n");
+	}
+};
+
+static TRaXKernelArgs initilize_buffers(Units::UnitMainMemoryBase** drams, const Units::UnitCrossbar& xbar, paddr_t& heap_address, const SimulationConfig& sim_config, uint page_size, size_t capacity, TextureStorageSummary& storage)
 {
 	std::string scene_name = sim_config.get_string("scene-name");
 	std::string datasets_folder = ensure_trailing_slash(sim_config.get_string("dataset-dir"));
@@ -194,7 +224,8 @@ static TRaXKernelArgs initilize_buffers(Units::UnitMainMemoryBase** drams, const
 			texture.height,
 			static_cast<void*>(texture.texels));
 		fflush(stderr);
-		test_bc1_texture(texture);
+		storage.preview_material = material_index;
+		storage.preview_quality = test_bc1_texture(texture);
 		break;
 	}
 
@@ -244,6 +275,7 @@ static TRaXKernelArgs initilize_buffers(Units::UnitMainMemoryBase** drams, const
 
 	args.material_indices = write_vector(drams, xbar, 256, mesh.material_indices, heap_address, capacity);
 
+	paddr_t rgba_cursor = heap_address, bc1_cursor = heap_address;
 	for(uint32_t i = 0; i < mesh.materials.size(); ++i)
 	{
 		if(!mesh.materials[i].use_am)
@@ -251,6 +283,20 @@ static TRaXKernelArgs initilize_buffers(Units::UnitMainMemoryBase** drams, const
 		const Texture2D& tex = mesh.materials[i].albedo_texture;
 		tex.require_valid();
 		require_rgba8_texture_format(tex.format);
+		const uint64_t rgba_bytes = tex.storage_bytes();
+		Texture2DMetadata bc1_metadata = tex;
+		bc1_metadata.format = TextureFormat::BC1;
+		const uint64_t bc1_bytes = bc1_metadata.storage_bytes();
+		++storage.materials;
+		storage.logical_rgba += uint64_t(tex.width) * tex.height * sizeof(Texture2D::Texel);
+		storage.allocated_rgba += rgba_bytes;
+		storage.bc1_payload += bc1_bytes;
+		storage.rgba_alignment += align_to(256, rgba_cursor) - rgba_cursor;
+		storage.bc1_alignment += align_to(256, bc1_cursor) - bc1_cursor;
+		rgba_cursor = align_to(256, rgba_cursor) + rgba_bytes;
+		bc1_cursor = align_to(256, bc1_cursor) + bc1_bytes;
+		storage.selected_alignment += align_to(256, heap_address) - heap_address;
+		storage.selected_payload += texture_format == TextureFormat::RGBA8 ? rgba_bytes : bc1_bytes;
 		Texture2DMetadata& device_texture = materials[i].albedo_texture;
 		switch(texture_format)
 		{
@@ -278,6 +324,8 @@ static TRaXKernelArgs initilize_buffers(Units::UnitMainMemoryBase** drams, const
 			exit(EXIT_FAILURE);
 		}
 	}
+	print_header("Texture Storage Footprint");
+	storage.print();
 
 	paddr_t mat_addr = (paddr_t)args.materials;
 	args.materials = write_vector(drams, xbar, 256, materials, mat_addr, capacity);
@@ -612,7 +660,8 @@ static bool run_sim_trax(SimulationConfig& sim_config)
 	for(uint addr = 0; addr < heap_address; addr += partition_stride)
 		drams[xbar.get_partition(addr)]->direct_write(vec_mem.data() + addr, partition_stride, xbar.strip_partition_bits(addr));
 
-	TRaXKernelArgs kernel_args = initilize_buffers((Units::UnitMainMemoryBase**)drams.data(), xbar, heap_address, sim_config, partition_stride, vec_mem.size());
+	TextureStorageSummary texture_storage;
+	TRaXKernelArgs kernel_args = initilize_buffers((Units::UnitMainMemoryBase**)drams.data(), xbar, heap_address, sim_config, partition_stride, vec_mem.size(), texture_storage);
 	heap_address = align_to(partition_stride, heap_address);
 
 	for(size_t addr = 0; addr < vec_mem.size(); addr += partition_stride)
@@ -805,7 +854,10 @@ static bool run_sim_trax(SimulationConfig& sim_config)
 		printf("L1d$ Occ: %0.2f%%\n", 100.0 * l1d_delta_log.get_total() / num_tms / l1d_config.num_banks / delta);
 		printf("                            \n");
 		
+		printf("TEXTURE_INTERVAL_BEGIN start=%llu end=%llu tail=0\n",
+			static_cast<unsigned long long>(simulator.current_cycle - delta), static_cast<unsigned long long>(simulator.current_cycle));
 		tu_delta_log.print(delta, tus.size());
+		printf("TEXTURE_INTERVAL_END\n");
 		
 		if(!rtcs.empty())
 		{
@@ -841,7 +893,7 @@ static bool run_sim_trax(SimulationConfig& sim_config)
 	printf("Texture pending: requests=%zu samples=%zu queued_fills=%zu fills_in_flight=%zu bc1_jobs=%zu filter_entries=%zu returns=%zu\n",
 		texture_pending.requests, texture_pending.samples, texture_pending.queued_fills, texture_pending.fills_in_flight,
 		texture_pending.bc1_jobs, texture_pending.filter_entries, texture_pending.returns);
-	size_t l1_writes = 0, l2_writes = 0, dram_writes = 0, dram_reads = 0, stores = 0;
+	size_t l1_writes = 0, l2_writes = 0, dram_writes = 0, dram_reads = 0, stores = dram_log.stores;
 	for(const auto* cache : l1ds) l1_writes += cache->pending_writes();
 	for(const auto* cache : l2s) l2_writes += cache->pending_writes();
 	for(const auto* dram : drams)
@@ -891,9 +943,29 @@ static bool run_sim_trax(SimulationConfig& sim_config)
 	l1d_log.print(frame_cycles);
 	total_power += l1d_log.print_power(l1d_power_config, frame_time);
 
+	const auto texture_tail = delta_log(tu_log, tus);
+	if(delta && frame_cycles % delta)
+	{
+		const uint64_t tail_cycles = frame_cycles % delta;
+		printf("TEXTURE_INTERVAL_BEGIN start=%llu end=%llu tail=1\n",
+			static_cast<unsigned long long>(frame_cycles - tail_cycles), static_cast<unsigned long long>(frame_cycles));
+		texture_tail.print(tail_cycles, tus.size());
+		printf("TEXTURE_INTERVAL_END\n");
+	}
+	print_header("Texture Compression Summary");
+	printf("TEXTURE_COMPRESSION_SUMMARY_BEGIN\n");
+	printf("texture.format=%s texture.filter=%s decoder.mode=%s decoder.latency=%d decoder.initiation_interval=%d decoder.queue_capacity=%d\n",
+		sim_config.get_string("texture-format").c_str(), texture_filter.c_str(), sim_config.get_string("bc1-decoder-mode").c_str(),
+		sim_config.get_int("bc1-decoder-latency"), sim_config.get_int("bc1-decoder-initiation-interval"), sim_config.get_int("bc1-decoder-queue-capacity"));
+	texture_storage.print();
 	print_header("Texture Unit");
-	delta_log(tu_log, tus);
 	tu_log.print(frame_cycles, tus.size());
+	printf("memory.dram_read_bytes_all_clients=%llu memory.dram_written_bytes_all_clients=%llu\n",
+		static_cast<unsigned long long>(dram_log.bytes_read), static_cast<unsigned long long>(dram_log.bytes_written));
+	printf("memory.traffic_scope=texture_cache_requests_are_not_DRAM_traffic; DRAM_counts_include_all_clients\n");
+	const bool texture_accounting_balanced = tu_log.accounting_balanced() && tu_log.stats.unit_cycles == frame_cycles * tus.size();
+	printf("texture.accounting_balanced=%s\n", texture_accounting_balanced ? "yes" : "no");
+	printf("TEXTURE_COMPRESSION_SUMMARY_END\n");
 
 	print_header("TP");
 	delta_log(tp_log, tps);
@@ -935,8 +1007,8 @@ static bool run_sim_trax(SimulationConfig& sim_config)
 	printf("Framebuffer completeness: expected=%u written=%zu unwritten=%zu\n", kernel_args.framebuffer_size,
 		written_pixels, kernel_args.framebuffer_size - written_pixels);
 	const bool complete = written_pixels == kernel_args.framebuffer_size && !pending_work && live_threads == 0 &&
-		halted_threads == tps.size() * num_threads;
-	if(!complete) fprintf(stderr, "Error: simulation or framebuffer is incomplete; see completion diagnostics.\n");
+		halted_threads == tps.size() * num_threads && texture_accounting_balanced;
+	if(!complete) fprintf(stderr, "Error: simulation, framebuffer, or texture accounting is incomplete; see completion diagnostics and Texture Compression Summary.\n");
 
 	stbi_flip_vertically_on_write(true);
 	const bool png_written = stbi_write_png("arches-out.png", (int)kernel_args.framebuffer_width, (int)kernel_args.framebuffer_height, 4, framebuffer, 0) != 0;

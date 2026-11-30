@@ -150,8 +150,10 @@ static T* write_vector(Units::UnitMainMemoryBase** drams, const Units::UnitCross
 }
 
 template <class T, class L>
-inline static L delta_log(L& master_log, std::vector<T*> units)
+inline static L delta_log(L& master_log, const std::vector<T*>& units)
 {
+	// Unit logs contain interval deltas. accumulate() owns the reduction policy
+	// (sum counters, max peaks); reset() must not clear in-flight unit state.
 	L delta_log;
 	for(uint i = 0; i < units.size(); ++i)
 	{
@@ -163,6 +165,7 @@ inline static L delta_log(L& master_log, std::vector<T*> units)
 }
 
 template <class T, class L>
+requires requires(T& unit) { unit.log; }
 inline static L delta_log(L& master_log, T& unit)
 {
 	L delta_log = unit.log;

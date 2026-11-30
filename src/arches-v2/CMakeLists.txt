@@ -120,7 +120,7 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/texture-correctne
   add_test(NAME texture-correctness COMMAND texture-correctness-test)
 endif()
 
-if(BUILD_TESTING)
+if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/bc1-decoder-timing.cpp")
   add_executable(bc1-decoder-timing-test
     "tests/bc1-decoder-timing.cpp"
     "units/unit-texture.cpp"
@@ -134,4 +134,17 @@ if(BUILD_TESTING)
   arches_set_output_dirs(bc1-decoder-timing-test)
   arches_copy_runtime_dlls(bc1-decoder-timing-test)
   add_test(NAME bc1-decoder-timing COMMAND bc1-decoder-timing-test)
+endif()
+
+if(BUILD_TESTING)
+  add_executable(texture-instrumentation-test
+    "tests/texture-instrumentation.cpp" "units/unit-texture.cpp" "bc1.cpp" "util/stbi.cpp")
+  target_include_directories(texture-instrumentation-test PRIVATE $<TARGET_PROPERTY:arches,INCLUDE_DIRECTORIES>)
+  target_compile_definitions(texture-instrumentation-test PRIVATE $<TARGET_PROPERTY:arches,COMPILE_DEFINITIONS>)
+  target_link_libraries(texture-instrumentation-test PRIVATE TBB::tbb Threads::Threads arches::ramulator)
+  target_compile_options(texture-instrumentation-test PRIVATE
+    $<$<AND:$<PLATFORM_ID:Linux>,$<OR:$<CXX_COMPILER_ID:GNU>,$<CXX_COMPILER_ID:Clang>>>:-march=native>)
+  arches_set_output_dirs(texture-instrumentation-test)
+  arches_copy_runtime_dlls(texture-instrumentation-test)
+  add_test(NAME texture-instrumentation COMMAND texture-instrumentation-test)
 endif()
