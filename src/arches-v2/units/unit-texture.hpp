@@ -85,6 +85,7 @@ private:
 
 	std::unordered_map<uint64_t, Sample> _pending_samples;
 	std::queue<MemoryRequest> _texel_fill_queue;
+	size_t _fills_in_flight{0};
 	LatencyFIFO<Sample> _filter_pipline;
 
 public:
@@ -96,6 +97,24 @@ public:
 
 	void clock_rise() override;
 	void clock_fall() override;
+
+	struct PendingWork
+	{
+		size_t requests, samples, queued_fills, fills_in_flight, bc1_jobs, filter_entries, returns;
+	};
+
+	PendingWork pending_work() const
+	{
+		return {_request_network.size(), _pending_samples.size(), _texel_fill_queue.size(),
+			_fills_in_flight, _bc1_decode_queue.size(), _filter_pipline.size(), _return_network.size()};
+	}
+
+	bool has_pending_work() const override
+	{
+		const auto pending = pending_work();
+		return pending.requests || pending.samples || pending.queued_fills || pending.fills_in_flight ||
+			pending.bc1_jobs || pending.filter_entries || pending.returns;
+	}
 
 	bool request_port_write_valid(uint port_index) override
 	{

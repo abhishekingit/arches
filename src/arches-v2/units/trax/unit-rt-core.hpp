@@ -164,6 +164,13 @@ public:
 
 	void clock_fall() override;
 
+	bool has_pending_work() const override
+	{
+		if(_request_network.size() || _return_network.size() || _free_ray_ids.size() != _max_rays) return true;
+		for(const auto& queue : _cache_fetch_queues) if(!queue.empty()) return true;
+		return false;
+	}
+
 	bool request_port_write_valid(uint port_index) override
 	{
 		return _request_network.is_write_valid(port_index);

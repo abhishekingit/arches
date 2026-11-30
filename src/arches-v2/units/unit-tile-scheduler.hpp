@@ -101,6 +101,11 @@ public:
 		return _request_network.is_write_valid(port_index);
 	}
 
+	bool has_pending_work() const override
+	{
+		return _current_request_valid || _stalled_for_atomic_reg || _request_network.size() || _return_network.size();
+	}
+
 	void write_request(const MemoryRequest& request) override
 	{
 		_request_network.write(request, request.port);

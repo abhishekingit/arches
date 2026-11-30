@@ -17,6 +17,9 @@ public:
 	virtual void clock_rise() = 0;
 	virtual void clock_fall() = 0;
 	virtual void reset() {};
+	// Queried only at a cycle boundary, after all parallel unit clocks finish.
+	// Buffered work must keep the simulator alive after the last TP halts.
+	virtual bool has_pending_work() const { return false; }
 };
 
 }}

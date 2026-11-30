@@ -17,6 +17,13 @@ void Simulator::new_unit_group()
 	_unit_groups.emplace_back(static_cast<uint>(_units.size()), static_cast<uint>(_units.size()));
 }
 
+bool Simulator::has_pending_work() const
+{
+	for(const auto* unit : _units)
+		if(unit->has_pending_work()) return true;
+	return false;
+}
+
 #ifndef _DEBUG
 #define USE_TBB
 #endif
@@ -64,7 +71,7 @@ void Simulator::execute(uint delta, std::function<void()> interval_logger)
 			if(delta != 0 && current_cycle % delta == 0)
 				interval_logger();
 		}
-		while(units_executing > 0);
+		while(units_executing > 0 || has_pending_work());
 
 #ifdef USE_TBB
 	});

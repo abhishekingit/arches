@@ -22,6 +22,8 @@ public:
 		_size = 0;
 	}
 
+	size_t size() const { return _size; }
+
 	bool is_write_valid()
 	{
 		return _size < _data.size();
@@ -73,9 +75,24 @@ public:
 		_write_valid = true;
 	}
 
-	bool empty()
+	bool empty() const
 	{
 		return _queue.empty();
+	}
+
+	size_t size() const { return _queue.size(); }
+
+	template<typename Predicate>
+	size_t count_if(Predicate predicate) const
+	{
+		auto queue = _queue;
+		size_t count = 0;
+		while(!queue.empty())
+		{
+			count += predicate(queue.front().second);
+			queue.pop();
+		}
+		return count;
 	}
 
 	uint lantecy()
@@ -214,6 +231,13 @@ private:
 	uint _fifo_depth;
 
 public:
+	size_t size() const
+	{
+		size_t count = 0;
+		for(const auto& queue : _fifos) count += queue.size();
+		return count;
+	}
+
 	FIFOArray(uint size, uint fifo_depth = default_fifo_depth) : Interconnect<T>(size, size), _fifos(size), _fifo_depth(fifo_depth)
 	{
 	}
@@ -263,6 +287,32 @@ protected:
 	const uint _sink_fifo_depth;
 
 public:
+	// Inspect actual queues, including entries not yet published by clock().
+	size_t size() const
+	{
+		size_t count = 0;
+		for(const auto& queue : _source_fifos) count += queue.size();
+		for(const auto& queue : _sink_fifos) count += queue.size();
+		return count;
+	}
+
+	template<typename Predicate>
+	size_t count_if(Predicate predicate) const
+	{
+		size_t count = 0;
+		auto count_queue = [&](auto queue)
+		{
+			while(!queue.empty())
+			{
+				count += predicate(queue.front());
+				queue.pop();
+			}
+		};
+		for(const auto& queue : _source_fifos) count_queue(queue);
+		for(const auto& queue : _sink_fifos) count_queue(queue);
+		return count;
+	}
+
 	BufferedInterconnect(uint sources, uint sinks, uint source_fifo_depth = default_fifo_depth, uint sink_fifo_depth = default_fifo_depth) : 
 		I<T>(sources, sinks), _source_fifos(sources), _sink_fifos(sinks), _source_fifo_depth(source_fifo_depth), _sink_fifo_depth(sink_fifo_depth) {}
 

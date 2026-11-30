@@ -40,6 +40,8 @@ void UnitTexture::clock_rise()
 	if(_filter_pipline.is_write_valid() && !bc1_decoder_queue_full && cache->return_port_read_valid(cache_port))
 	{
 		MemoryReturn ret = cache->read_return(cache_port);
+		_assert(_fills_in_flight > 0);
+		--_fills_in_flight;
 		auto sample_it = _pending_samples.find(ret.dst.raw);
 		if(sample_it == _pending_samples.end() || ret.size != 32)
 		{
@@ -256,6 +258,7 @@ void UnitTexture::clock_fall()
 	if(_texel_fill_queue.size() && cache->request_port_write_valid(cache_port))
 	{
 		cache->write_request(_texel_fill_queue.front());
+		++_fills_in_flight;
 		_texel_fill_queue.pop();
 	}
 

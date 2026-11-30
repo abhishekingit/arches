@@ -56,6 +56,8 @@ public:
 
 	void clock_rise() override;
 	void clock_fall() override;
+	size_t pending_writes() const;
+	bool has_pending_work() const override;
 
 	bool request_port_write_valid(uint port_index) override;
 	void write_request(const MemoryRequest& request) override;

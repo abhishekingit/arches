@@ -55,7 +55,15 @@ public:
 		if(num_pending() == 0)
 			return ~0u;
 
-		MASK_T rot_mask = rotr(_pending, _priority_index); //rotate the mask so the last index flag is in the 0 bit
+		// rotr() rotates 64 bits. Narrow masks must wrap within their own width;
+		// truncating a 64-bit rotation can discard every pending low bit and
+		// incorrectly grant an index that is not pending (including a halted TP).
+		MASK_T rot_mask;
+		if constexpr(sizeof(MASK_T) < sizeof(uint64_t))
+			rot_mask = static_cast<MASK_T>((uint64_t(_pending) >> _priority_index) |
+				(uint64_t(_pending) << (sizeof(MASK_T) * 8 - _priority_index)));
+		else
+			rot_mask = rotr(_pending, _priority_index);
 		uint offset = ctz(rot_mask); //count the number of 0s till the next 1
 		uint grant_index = (_priority_index + offset) % (sizeof(MASK_T) * 8); //grant the next set bit
 		_priority_index = grant_index; //make the grant bit the highest priority bit so that it will continue to be granted until removed

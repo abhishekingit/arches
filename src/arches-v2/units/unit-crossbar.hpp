@@ -137,6 +137,23 @@ public:
 		return CrossBar<MemoryRequest>::is_write_valid(port_index);
 	}
 
+	size_t pending_writes() const
+	{
+		auto is_store = [](const MemoryRequest& request) { return request.type == MemoryRequest::Type::STORE; };
+		size_t count = CrossBar<MemoryRequest>::count_if(is_store);
+		for(const auto& request : _request_regs)
+			if(request.paddr != ~0x0ull) count += is_store(request);
+		return count;
+	}
+
+	bool has_pending_work() const override
+	{
+		if(CrossBar<MemoryRequest>::size() || CrossBar<MemoryReturn>::size()) return true;
+		for(const auto& request : _request_regs) if(request.paddr != ~0x0ull) return true;
+		for(const auto& ret : _return_regs) if(ret.paddr != ~0x0ull) return true;
+		return false;
+	}
+
 	void write_request(const MemoryRequest& request) override
 	{
 		CrossBar<MemoryRequest>::write(request, request.port);

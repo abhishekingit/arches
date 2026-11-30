@@ -91,6 +91,25 @@ public:
 
 	void print_stats(uint32_t const word_size, cycles_t cycle_count);
 	float total_power();
+	size_t pending_writes() const
+	{
+		auto is_store = [](const MemoryRequest& request) { return request.type == MemoryRequest::Type::STORE; };
+		size_t count = _request_network.count_if(is_store);
+		for(const auto& controller : _controllers)
+			for(const auto& pipeline : controller.req_piplines) count += pipeline.count_if(is_store);
+		return count;
+	}
+	uint pending_reads() const { return _pending_requests; }
+	bool has_pending_work() const override
+	{
+		if(_request_network.size() || _return_network.size() || _pending_requests) return true;
+		for(const auto& controller : _controllers)
+		{
+			if(!controller.return_queue.empty()) return true;
+			for(const auto& pipeline : controller.req_piplines) if(!pipeline.empty()) return true;
+		}
+		return false;
+	}
 
 	class Log
 	{

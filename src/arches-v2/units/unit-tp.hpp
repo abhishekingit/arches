@@ -83,6 +83,15 @@ public:
 	void reset() override;
 	void set_entry_point(uint64_t entry_point);
 
+	uint live_threads() const
+	{
+		uint count = 0;
+		for(const auto& thread : _thread_data) count += thread.pc != 0;
+		return count;
+	}
+	uint halted_threads() const { return _num_halted_threads; }
+	bool has_pending_work() const override { return live_threads() != 0; }
+
 protected:
 	enum class DecodePhase : uint8_t
 	{

@@ -159,9 +159,9 @@ static TRaXKernelArgs initilize_buffers(Units::UnitMainMemoryBase** drams, const
 	args.framebuffer_width = sim_config.get_int("framebuffer-width");
 	args.framebuffer_height = sim_config.get_int("framebuffer-height");
 	args.framebuffer_size = args.framebuffer_width * args.framebuffer_height;
-	heap_address = align_to(page_size, heap_address);
-	args.framebuffer = reinterpret_cast<uint32_t*>(heap_address);
-	heap_address += args.framebuffer_size * sizeof(uint32_t);
+	// Alpha zero is an unwritten sentinel for this kernel's opaque output.
+	const std::vector<uint32_t> unwritten_framebuffer(args.framebuffer_size, 0);
+	args.framebuffer = write_vector(drams, xbar, page_size, unwritten_framebuffer, heap_address);
 
 	args.pregen_rays = sim_config.get_int("pregen-rays");
 	uint pregen_bounce = sim_config.get_int("pregen-bounce");
@@ -279,7 +279,7 @@ static TRaXKernelArgs initilize_buffers(Units::UnitMainMemoryBase** drams, const
 	return args;
 }
 
-static void run_sim_trax(SimulationConfig& sim_config)
+static bool run_sim_trax(SimulationConfig& sim_config)
 {
 	const TextureFormat texture_format = sim_config.get_texture_format();
 	const std::string texture_filter = sim_config.get_string("texture-filter");
@@ -760,6 +760,10 @@ static void run_sim_trax(SimulationConfig& sim_config)
 
 		printf("                            \n");
 		printf("Cycle: %lld                 \n", simulator.current_cycle);
+		printf("Units executing: %u\n", simulator.units_executing.load());
+		size_t interval_live_threads = 0;
+		for(const auto* tp : tps) interval_live_threads += tp->live_threads();
+		printf("Live TP threads: %zu\n", interval_live_threads);
 		printf("Threads Launched: %d        \n", atomic_regs.iregs[0]);
 		printf("Simulation rate: %.2f KHz\n", simulator.current_cycle / simulation_time / 1000.0);
 		printf("                            \n");
@@ -787,6 +791,44 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	});
 
 	auto stop = std::chrono::high_resolution_clock::now();
+
+	print_header("Completion Diagnostics");
+	const bool pending_work = simulator.has_pending_work();
+	printf("Simulator pending work: %s\n", pending_work ? "yes" : "no");
+	size_t live_threads = 0, halted_threads = 0;
+	for(const auto* tp : tps)
+	{
+		live_threads += tp->live_threads();
+		halted_threads += tp->halted_threads();
+	}
+	printf("TP threads: expected=%zu live=%zu halt_events=%zu\n", tps.size() * num_threads, live_threads, halted_threads);
+	Units::UnitTexture::PendingWork texture_pending{};
+	for(const auto* tu : tus)
+	{
+		const auto pending = tu->pending_work();
+		texture_pending.requests += pending.requests;
+		texture_pending.samples += pending.samples;
+		texture_pending.queued_fills += pending.queued_fills;
+		texture_pending.fills_in_flight += pending.fills_in_flight;
+		texture_pending.bc1_jobs += pending.bc1_jobs;
+		texture_pending.filter_entries += pending.filter_entries;
+		texture_pending.returns += pending.returns;
+	}
+	printf("Texture pending: requests=%zu samples=%zu queued_fills=%zu fills_in_flight=%zu bc1_jobs=%zu filter_entries=%zu returns=%zu\n",
+		texture_pending.requests, texture_pending.samples, texture_pending.queued_fills, texture_pending.fills_in_flight,
+		texture_pending.bc1_jobs, texture_pending.filter_entries, texture_pending.returns);
+	size_t l1_writes = 0, l2_writes = 0, dram_writes = 0, dram_reads = 0, stores = 0;
+	for(const auto* cache : l1ds) l1_writes += cache->pending_writes();
+	for(const auto* cache : l2s) l2_writes += cache->pending_writes();
+	for(const auto* dram : drams)
+	{
+		dram_writes += dram->pending_writes();
+		dram_reads += dram->pending_reads();
+		stores += dram->log.stores;
+	}
+	printf("Memory pending: l1_writes=%zu crossbar_writes=%zu l2_writes=%zu dram_writes=%zu dram_reads=%zu\n",
+		l1_writes, xbar.pending_writes(), l2_writes, dram_writes, dram_reads);
+	printf("DRAM stores accepted: %zu (backing memory updated at acceptance; Ramulator write-command retirement is not tracked)\n", stores);
 
 	for(uint addr = 0; addr < (256 << 20); addr += partition_stride)
 		drams[xbar.get_partition(addr)]->direct_read(vec_mem.data() + addr, partition_stride, xbar.strip_partition_bits(addr));
@@ -860,16 +902,31 @@ static void run_sim_trax(SimulationConfig& sim_config)
 	printf("Simulation time: %.0f s\n", simulation_time);
 	printf("MSIPS: %.2f\n", simulator.current_cycle * tps.size() / simulation_time / 1'000'000.0);
 
+	// The current TRaX color kernel writes alpha=255 for hits and misses alike.
+	// Texture alpha (including BC1 transparency) is never framebuffer alpha.
+	size_t written_pixels = 0;
+	const uint8_t* framebuffer = vec_mem.data() + reinterpret_cast<size_t>(kernel_args.framebuffer);
+	for(size_t i = 0; i < kernel_args.framebuffer_size; ++i)
+		written_pixels += framebuffer[4 * i + 3] == 255;
+	printf("Framebuffer completeness: expected=%u written=%zu unwritten=%zu\n", kernel_args.framebuffer_size,
+		written_pixels, kernel_args.framebuffer_size - written_pixels);
+	const bool complete = written_pixels == kernel_args.framebuffer_size && !pending_work && live_threads == 0 &&
+		halted_threads == tps.size() * num_threads;
+	if(!complete) fprintf(stderr, "Error: simulation or framebuffer is incomplete; see completion diagnostics.\n");
+
 	stbi_flip_vertically_on_write(true);
-	stbi_write_png("arches-out.png", (int)kernel_args.framebuffer_width, (int)kernel_args.framebuffer_height, 4, vec_mem.data() + (size_t)kernel_args.framebuffer, 0);
+	const bool png_written = stbi_write_png("arches-out.png", (int)kernel_args.framebuffer_width, (int)kernel_args.framebuffer_height, 4, framebuffer, 0) != 0;
+	if(!png_written) fprintf(stderr, "Error: could not export arches-out.png.\n");
 
 	for(auto& tp : tps) delete tp;
 	for(auto& sfu : sfus) delete sfu;
 	for(auto& l1d : l1ds) delete l1d;
 	for(auto& thread_scheduler : thread_schedulers) delete thread_scheduler;
+	for(auto& tu : tus) delete tu;
 	for(auto& rtc : rtcs) delete rtc;
 	for(auto& l2 : l2s) delete l2;
 	for(auto& dram : drams) delete dram;
+	return complete && png_written;
 }}}
 
 int main(int argc, char* argv[])
@@ -882,6 +939,5 @@ int main(int argc, char* argv[])
 	sim_config.set_param("texture-filter", "linear");
 	sim_config.parse(argc, argv);
 
-	Arches::TRaX::run_sim_trax(sim_config);
-	return 0;
+	return Arches::TRaX::run_sim_trax(sim_config) ? EXIT_SUCCESS : EXIT_FAILURE;
 }

@@ -2,6 +2,35 @@
 
 namespace Arches {namespace Units {
 
+bool UnitCache::has_pending_work() const
+{
+	if(_request_network.size() || _return_network.size()) return true;
+	for(const auto& slice : _slices)
+	{
+		if(slice.miss_network.size() || !slice.mshrs.empty() || !slice.mem_higher_request_queue.empty()) return true;
+		for(const auto& bank : slice.banks)
+			if(bank.request_pipline.size() || bank.return_pipline.size() || bank.return_queue.size()) return true;
+	}
+	return false;
+}
+
+size_t UnitCache::pending_writes() const
+{
+	auto is_store = [](const MemoryRequest& request) { return request.type == MemoryRequest::Type::STORE; };
+	size_t count = _request_network.count_if(is_store);
+	for(const auto& slice : _slices)
+	{
+		for(const auto& bank : slice.banks) count += bank.request_pipline.count_if(is_store);
+		auto queue = slice.mem_higher_request_queue;
+		while(!queue.empty())
+		{
+			count += is_store(queue.front());
+			queue.pop();
+		}
+	}
+	return count;
+}
+
 UnitCache::UnitCache(Configuration config) :
 	UnitCacheBase(config.size, config.block_size, config.associativity, config.sector_size, config.policy),
 	_request_network(config.num_ports, config.num_slices * config.num_banks, config.block_size, config.crossbar_width),

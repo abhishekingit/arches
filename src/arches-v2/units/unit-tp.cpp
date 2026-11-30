@@ -85,7 +85,7 @@ void UnitTP::_clear_register_pending(uint thread_id, ISA::RISCV::DstReg dst)
 	if (is_int(dst.type)) thread.int_regs_pending[dst.index] = 0;
 	else                  thread.float_regs_pending[dst.index] = 0;
 
-	if(_check_dependancies(thread_id) == 0)
+	if(thread.pc != 0 && _check_dependancies(thread_id) == 0)
 		 _thread_exec_arbiter.add(thread_id);
 }
 
@@ -261,6 +261,11 @@ void UnitTP::clock_fall()
 	uint thread_id = _thread_exec_arbiter.get_index();
 	if(thread_id == ~0u) thread_id = _last_thread_id;
 	ThreadData& thread = _thread_data[thread_id];
+
+	// An empty arbiter retries the last thread to account for stalls. It may
+	// already have halted while other threads are waiting for memory returns.
+	// Never execute its stale instruction or count its halt a second time.
+	if(thread.pc == 0) return;
 
 	DecodePhase stall_phase;
 	ISA::RISCV::InstrType stall_type;

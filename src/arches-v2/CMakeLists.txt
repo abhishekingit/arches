@@ -77,3 +77,25 @@ arches_stage_runtime_assets(arches)
 arches_copy_runtime_dlls(arches)
 
 source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}" FILES ${ARCHES_SOURCES} ${ARCHES_HEADERS} ${ARCHES_RAMULATOR_CONFIG_FILES})
+
+if(BUILD_TESTING)
+  add_executable(framebuffer-completion-test
+    "tests/framebuffer-completion.cpp"
+    "simulator/simulator.cpp"
+    "units/unit-tp.cpp"
+    "units/unit-cache.cpp"
+    "units/unit-cache-base.cpp"
+    "units/unit-texture.cpp"
+    "isa/registers.cpp"
+    "isa/riscv.cpp"
+    "bc1.cpp"
+    "util/stbi.cpp"
+  )
+  target_include_directories(framebuffer-completion-test PRIVATE $<TARGET_PROPERTY:arches,INCLUDE_DIRECTORIES>)
+  target_link_libraries(framebuffer-completion-test PRIVATE TBB::tbb Threads::Threads)
+  target_compile_options(framebuffer-completion-test PRIVATE
+    $<$<AND:$<PLATFORM_ID:Linux>,$<OR:$<CXX_COMPILER_ID:GNU>,$<CXX_COMPILER_ID:Clang>>>:-march=native>)
+  arches_set_output_dirs(framebuffer-completion-test)
+  arches_copy_runtime_dlls(framebuffer-completion-test)
+  add_test(NAME framebuffer-completion COMMAND framebuffer-completion-test)
+endif()

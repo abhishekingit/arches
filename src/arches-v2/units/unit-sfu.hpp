@@ -27,6 +27,13 @@ private:
 	return_crossbar;
 
 public:
+	bool has_pending_work() const override
+	{
+		if(request_crossbar.size() || return_crossbar.size()) return true;
+		for(const auto& pipeline : piplines) if(!pipeline.empty()) return true;
+		return false;
+	}
+
 	UnitSFU(uint num_piplines, uint latency, uint cpi, uint num_clients) :
 		request_crossbar(num_clients, num_piplines), return_crossbar(num_piplines, num_clients), piplines(num_piplines, {latency})
 	{
