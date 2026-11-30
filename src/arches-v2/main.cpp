@@ -302,6 +302,17 @@ static bool run_sim_trax(SimulationConfig& sim_config)
 		exit(EXIT_FAILURE);
 	}
 	Units::UnitTexture::require_supported_filter(texture_format, filter_mode);
+	const auto decoder_mode = sim_config.get_string("bc1-decoder-mode") == "ideal"
+		? Units::UnitTexture::BC1DecoderMode::IDEAL : Units::UnitTexture::BC1DecoderMode::TIMED;
+	printf("BC1 decoder per texture unit: mode=%s latency=%d cycles initiation_interval=%d cycles queue_capacity=%d samples%s\n",
+		sim_config.get_string("bc1-decoder-mode").c_str(), sim_config.get_int("bc1-decoder-latency"),
+		sim_config.get_int("bc1-decoder-initiation-interval"), sim_config.get_int("bc1-decoder-queue-capacity"),
+		texture_format == TextureFormat::RGBA8 ? " (inactive for RGBA8)" : "");
+	if(texture_format == TextureFormat::BC1 && decoder_mode == Units::UnitTexture::BC1DecoderMode::IDEAL)
+		printf("BC1 ideal mode: bypass decoder scheduling; retain compressed memory fetches, finite sample queue, and filter timing.\n");
+	else if(texture_format == TextureFormat::BC1)
+		printf("BC1 timed convention: issue at the end of each initiation slot; one-block delay=%llu cycles (II-1+latency).\n",
+			static_cast<unsigned long long>(uint64_t(sim_config.get_int("bc1-decoder-initiation-interval")) - 1 + sim_config.get_int("bc1-decoder-latency")));
 #if 0 //RTX 4090 ish
 	//Compute
 	double core_clock = 2235.0e6;
@@ -690,6 +701,10 @@ static bool run_sim_trax(SimulationConfig& sim_config)
 		tu_config.cheat_mem_size = vec_mem.size();
 		tu_config.texture_format = texture_format;
 		tu_config.filter_mode = filter_mode;
+		tu_config.bc1_decoder_mode = decoder_mode;
+		tu_config.bc1_decoder_latency = sim_config.get_int("bc1-decoder-latency");
+		tu_config.bc1_decoder_initiation_interval = sim_config.get_int("bc1-decoder-initiation-interval");
+		tu_config.bc1_decoder_queue_capacity = sim_config.get_int("bc1-decoder-queue-capacity");
 
 		tus.push_back(_new  Units::UnitTexture(tu_config));
 		simulator.register_unit(tus.back());

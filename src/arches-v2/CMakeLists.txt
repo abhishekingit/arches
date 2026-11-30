@@ -100,7 +100,7 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/framebuffer-compl
   add_test(NAME framebuffer-completion COMMAND framebuffer-completion-test)
 endif()
 
-if(BUILD_TESTING)
+if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/texture-correctness.cpp")
   add_executable(texture-correctness-test
     "tests/texture-correctness.cpp"
     "simulator/simulator.cpp"
@@ -118,4 +118,20 @@ if(BUILD_TESTING)
   arches_set_output_dirs(texture-correctness-test)
   arches_copy_runtime_dlls(texture-correctness-test)
   add_test(NAME texture-correctness COMMAND texture-correctness-test)
+endif()
+
+if(BUILD_TESTING)
+  add_executable(bc1-decoder-timing-test
+    "tests/bc1-decoder-timing.cpp"
+    "units/unit-texture.cpp"
+    "bc1.cpp"
+    "util/stbi.cpp"
+  )
+  target_include_directories(bc1-decoder-timing-test PRIVATE $<TARGET_PROPERTY:arches,INCLUDE_DIRECTORIES>)
+  target_link_libraries(bc1-decoder-timing-test PRIVATE TBB::tbb Threads::Threads)
+  target_compile_options(bc1-decoder-timing-test PRIVATE
+    $<$<AND:$<PLATFORM_ID:Linux>,$<OR:$<CXX_COMPILER_ID:GNU>,$<CXX_COMPILER_ID:Clang>>>:-march=native>)
+  arches_set_output_dirs(bc1-decoder-timing-test)
+  arches_copy_runtime_dlls(bc1-decoder-timing-test)
+  add_test(NAME bc1-decoder-timing COMMAND bc1-decoder-timing-test)
 endif()

@@ -26,79 +26,81 @@ uint32_t UnitTexture::count_unique_bc1_blocks(const Sample& sample) const {
 	return unique_count;
 }
 
+void UnitTexture::_read_fill_return()
+{
+	if(!cache->return_port_read_valid(cache_port)) return;
+	const MemoryReturn& candidate = cache->peek_return(cache_port);
+	auto sample_it = _pending_samples.find(candidate.dst.raw);
+	if(sample_it == _pending_samples.end() || candidate.size != 32)
+		texture_error("Texture cache return has no pending sample or an invalid size.");
+	Sample& sample = sample_it->second;
+	const bool timed_bc1 = sample.format == TextureFormat::BC1 && _bc1_decoder_mode == BC1DecoderMode::TIMED;
+
+	// BC1 fills need queue space, not a free filter input. In ideal mode the
+	// same finite queue holds immediately ready samples under filter pressure.
+	if(sample.format == TextureFormat::BC1)
+	{
+		if(_bc1_decode_queue.size() >= _bc1_decoder_queue_capacity)
+		{
+			++log.bc1_decoder_stall_cycles;
+			return;
+		}
+	}
+	else if(!_filter_pipline.is_write_valid()) return;
+
+	const MemoryReturn ret = cache->read_return(cache_port);
+	_assert(_fills_in_flight > 0);
+	--_fills_in_flight;
+	for(uint32_t i = 0; i < sample.num_texels; ++i)
+	{
+		const uint32_t texel_bit = 1u << i;
+		if(!(sample.pending_texel_mask & texel_bit)) continue;
+		const uint32_t block_offset = sample.texel_addrs[i] % 32;
+		const paddr_t block_addr = sample.texel_addrs[i] - block_offset;
+		if(ret.paddr != block_addr) continue;
+
+		// A region can contain multiple distinct BC1 blocks and repeated texels.
+		if(sample.format == TextureFormat::BC1)
+			std::memcpy(&sample.bc1_blocks[i], ret.data + block_offset, sizeof(BC1Block));
+		else
+			std::memcpy(&sample.texels[i], ret.data + block_offset, sizeof(Texture2D::Texel));
+		sample.pending_texel_mask &= ~texel_bit;
+	}
+
+	if(sample.pending_texel_mask != 0) return;
+	if(sample.format == TextureFormat::BC1)
+	{
+		const uint32_t block_count = count_unique_bc1_blocks(sample);
+		++log.bc1_decode_samples;
+		log.bc1_blocks_decoded += block_count;
+		BC1DecodeJob job;
+		job.sample = sample;
+		job.block_count = block_count;
+		job.ready_cycle = _texture_cycle;
+		if(timed_bc1)
+		{
+			const uint64_t start_cycle = std::max(_texture_cycle, _bc1_decoder_next_issue_cycle);
+			const uint64_t issue_cycles = uint64_t(block_count) * _bc1_decoder_initiation_interval;
+			// Each block enters the decode pipeline on the last cycle of its
+			// initiation slot, then completes latency cycles later. Reserve only
+			// the initiation slots: previous blocks can still be in flight.
+			job.ready_cycle = start_cycle + issue_cycles - 1 + _bc1_decoder_latency;
+			_bc1_decoder_next_issue_cycle = start_cycle + issue_cycles;
+			log.bc1_decoder_busy_cycles += issue_cycles;
+		}
+		_assert(_bc1_decode_queue.size() < _bc1_decoder_queue_capacity);
+		_bc1_decode_queue.push_back(job);
+		log.bc1_decoder_queue_max = std::max(log.bc1_decoder_queue_max, uint64_t(_bc1_decode_queue.size()));
+	}
+	else _filter_pipline.write(sample);
+	_pending_samples.erase(sample_it);
+}
+
 void UnitTexture::clock_rise()
 {
 	_texture_cycle++;
 	_request_network.clock();
-
-	const bool bc1_decoder_queue_full =	_bc1_decode_queue.size() >= BC1_DECODE_QUEUE_CAPACITY;
-
-	if (bc1_decoder_queue_full && cache->return_port_read_valid(cache_port)) {
-		log.bc1_decoder_stall_cycles++;
-	}
-
-
-	if(_filter_pipline.is_write_valid() && !bc1_decoder_queue_full && cache->return_port_read_valid(cache_port))
-	{
-		MemoryReturn ret = cache->read_return(cache_port);
-		_assert(_fills_in_flight > 0);
-		--_fills_in_flight;
-		auto sample_it = _pending_samples.find(ret.dst.raw);
-		if(sample_it == _pending_samples.end() || ret.size != 32)
-		{
-			fprintf(stderr, "Error: texture cache return has no pending sample or an invalid size.\n");
-			exit(EXIT_FAILURE);
-		}
-		Sample& sample = sample_it->second;
-		for(uint32_t i = 0; i < sample.num_texels; ++i)
-		{
-			const uint32_t texel_bit = 1u << i;
-			if(!(sample.pending_texel_mask & texel_bit)) continue;
-			uint32_t block_offset = sample.texel_addrs[i] % 32;
-			paddr_t block_addr = sample.texel_addrs[i] - block_offset;
-			if(ret.paddr != block_addr) continue;
-
-			// One region return can satisfy several texels, including the same block.
-			if(sample.format == TextureFormat::BC1)
-				// Reconstruct the eight-byte block without alignment-dependent buffer casts.
-				std::memcpy(&sample.bc1_blocks[i], ret.data + block_offset, sizeof(BC1Block));
-			else
-				std::memcpy(&sample.texels[i], ret.data + block_offset, sizeof(Texture2D::Texel));
-			sample.pending_texel_mask &= ~texel_bit;
-		}
-		
-		if(sample.pending_texel_mask == 0)
-		{
-			if (sample.format == TextureFormat::BC1) {
-				const uint32_t block_count = count_unique_bc1_blocks(sample);
-				const uint64_t start_cycle = std::max(_texture_cycle, _bc1_decoder_next_issue_cycle);
-
-				const uint64_t service_cycles = block_count * BC1_DECODE_CYCLES_PER_BLOCK;
-
-				BC1DecodeJob job;
-				job.sample = sample;
-				job.block_count = block_count;
-				job.ready_cycle = start_cycle + service_cycles - 1 + BC1_DECODE_LATENCY;
-
-				_bc1_decoder_next_issue_cycle = start_cycle + service_cycles;
-
-				//_assert(_bc1_decode_queue.size() < BC1_DECODE_QUEUE_CAPACITY);
-				_bc1_decode_queue.push_back(job);
-
-				log.bc1_decode_samples++;
-				log.bc1_blocks_decoded += block_count;
-				log.bc1_decoder_busy_cycles += service_cycles;
-
-				log.bc1_decoder_queue_max = std::max(log.bc1_decoder_queue_max, static_cast<uint64_t>(_bc1_decode_queue.size()));
-
-			}
-			else {
-				_filter_pipline.write(sample);
-			}
-			
-			_pending_samples.erase(sample_it);
-		}
-	}
+	_read_fill_return();
 
 	if(_request_network.is_read_valid(0))
 	{

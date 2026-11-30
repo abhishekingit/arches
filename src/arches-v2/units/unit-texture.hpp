@@ -18,6 +18,8 @@ public:
 		LINEAR = 1,
 	};
 
+	enum class BC1DecoderMode : uint32_t { TIMED, IDEAL };
+
 	static void require_supported_filter(TextureFormat format, FilterMode mode)
 	{
 		if(format != TextureFormat::BC1)
@@ -38,6 +40,10 @@ public:
 		uint            cache_port{0};
 		TextureFormat   texture_format{TextureFormat::RGBA8};
 		FilterMode      filter_mode{FilterMode::LINEAR};
+		uint32_t        bc1_decoder_latency{1};
+		uint32_t        bc1_decoder_initiation_interval{4};
+		uint32_t        bc1_decoder_queue_capacity{16};
+		BC1DecoderMode  bc1_decoder_mode{BC1DecoderMode::TIMED};
 	};
 
 private:
@@ -73,10 +79,10 @@ private:
 		uint32_t block_count = 0;
 	};
 
-	static constexpr uint64_t BC1_DECODE_LATENCY = 1;
-	//static constexpr uint32_t BC1_BLOCKS_PER_CYCLE = 1;
-	static constexpr uint64_t BC1_DECODE_CYCLES_PER_BLOCK = 4;
-	static constexpr size_t BC1_DECODE_QUEUE_CAPACITY = 16;
+	const uint32_t _bc1_decoder_latency;
+	const uint32_t _bc1_decoder_initiation_interval;
+	const uint32_t _bc1_decoder_queue_capacity;
+	const BC1DecoderMode _bc1_decoder_mode;
 
 	std::deque<BC1DecodeJob> _bc1_decode_queue;
 
@@ -84,6 +90,7 @@ private:
 	uint64_t _bc1_decoder_next_issue_cycle = 0;
 
 	uint32_t count_unique_bc1_blocks(const Sample& sample) const;
+	void _read_fill_return();
 
 	std::unordered_map<uint64_t, Sample> _pending_samples;
 	std::queue<MemoryRequest> _texel_fill_queue;
@@ -92,9 +99,16 @@ private:
 
 public:
 	UnitTexture(const Configuration& config) : UnitMemoryBase(), cache(config.cache), cache_port(config.cache_port), filter_mode(config.filter_mode), _cheat_mem(config.cheat_mem), _cheat_mem_size(config.cheat_mem_size),
+		_bc1_decoder_latency(config.bc1_decoder_latency), _bc1_decoder_initiation_interval(config.bc1_decoder_initiation_interval),
+		_bc1_decoder_queue_capacity(config.bc1_decoder_queue_capacity), _bc1_decoder_mode(config.bc1_decoder_mode),
 		_filter_pipline(10), _request_network(config.num_clients, 1), _return_network(1, config.num_clients)
 	{
 		if(!_cheat_mem || !_cheat_mem_size || !cache) texture_error("UnitTexture requires bounded cheat memory and a cache.");
+		if(_bc1_decoder_latency > INT32_MAX || !_bc1_decoder_initiation_interval ||
+			_bc1_decoder_initiation_interval > INT32_MAX || !_bc1_decoder_queue_capacity ||
+			_bc1_decoder_queue_capacity > INT32_MAX ||
+			(_bc1_decoder_mode != BC1DecoderMode::TIMED && _bc1_decoder_mode != BC1DecoderMode::IDEAL))
+			texture_error("Invalid BC1 decoder configuration: require latency >= 0, initiation interval and queue capacity > 0, values <= INT32_MAX, and timed or ideal mode.");
 		require_supported_filter(config.texture_format, filter_mode);
 	}
 

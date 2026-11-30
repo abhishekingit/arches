@@ -9,6 +9,7 @@
 #include <map>
 #include <string>
 #include <vector>
+#include <stdexcept>
 
 #include "rtm/rtm.hpp"
 
@@ -75,6 +76,10 @@ public:
 		set_param("dataset-dir", default_dataset_dir());
 		set_param("scene-name", "sponza");
 		set_param("texture-format", "rgba8");
+		set_param("bc1-decoder-latency", 1);
+		set_param("bc1-decoder-initiation-interval", 4);
+		set_param("bc1-decoder-queue-capacity", 16);
+		set_param("bc1-decoder-mode", "timed");
 		set_param("framebuffer-width", 1024);
 		set_param("framebuffer-height", 1024);
 		set_param("pregen-rays", 0);
@@ -99,6 +104,7 @@ public:
 		}
 
 		get_texture_format(); // Validate the shared option before initializing a scene.
+		validate_bc1_decoder();
 		set_param("arch-id", index_of(arch_names, get_string("arch-name"), "arch-name"));
 
 		int scene_id = -1;
@@ -130,6 +136,19 @@ public:
 		exit(1);
 	}
 
+	void validate_bc1_decoder() const
+	{
+		if(get_int("bc1-decoder-latency") < 0)
+			throw std::runtime_error("--bc1-decoder-latency must be nonnegative.");
+		if(get_int("bc1-decoder-initiation-interval") <= 0)
+			throw std::runtime_error("--bc1-decoder-initiation-interval must be positive.");
+		if(get_int("bc1-decoder-queue-capacity") <= 0)
+			throw std::runtime_error("--bc1-decoder-queue-capacity must be positive.");
+		const auto mode = get_string("bc1-decoder-mode");
+		if(mode != "timed" && mode != "ideal")
+			throw std::runtime_error("--bc1-decoder-mode must be timed or ideal.");
+	}
+
 	void set_param(const std::string& key, int value) { _params[key].type = Param::INT; _params[key].i = value; }
 	void set_param(const std::string& key, float value) { _params[key].type = Param::FLOAT; _params[key].f = value; }
 	void set_param(const std::string& key, const std::string& value) { _params[key].type = Param::STRING; _params[key].s = value; }
@@ -145,7 +164,13 @@ public:
 
 		try
 		{
-			if(a->second.type == Param::INT)        a->second.i = std::stoi(str);
+			if(a->second.type == Param::INT)
+			{
+				size_t consumed = 0;
+				a->second.i = std::stoi(str, &consumed);
+				if(key.rfind("bc1-decoder-", 0) == 0 && consumed != str.size())
+					throw std::runtime_error("Invalid decoder integer.");
+			}
 			else if(a->second.type == Param::FLOAT) a->second.f = std::stof(str);
 			else                                    a->second.s = str;
 		}
