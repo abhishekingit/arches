@@ -164,6 +164,25 @@ public:
 
 	void write_request(const MemoryRequest& request) override
 	{
+		rtm::vec2 uv;
+		std::memcpy(&uv, request.data, sizeof(uv));
+
+		if (!std::isfinite(uv[0]) || !std::isfinite(uv[1]))
+		{
+			uint32_t bits[2];
+			std::memcpy(bits, request.data, sizeof(bits));
+
+			std::fprintf(stderr,
+				"Invalid UV at texture-unit input: "
+				"u=%g v=%g bits=%08x,%08x "
+				"metadata_address=%llu port=%u\n",
+				double(uv[0]), double(uv[1]),
+				unsigned(bits[0]), unsigned(bits[1]),
+				static_cast<unsigned long long>(request.vaddr),
+				unsigned(request.port));
+
+			texture_error("Texture request arrived with invalid UVs.");
+		}
 		const auto inserted = _sample_timings.emplace(sample_key(request.dst, request.port), SampleTiming{2 * _statistics_cycle() + 1});
 		if(!inserted.second) texture_error("Texture request reused a destination before its return was consumed.");
 		_request_network.write(request, request.port);

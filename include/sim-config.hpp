@@ -34,6 +34,7 @@ const static std::vector<SceneConfig> scene_configs =
 	{"intel-sponza", rtm::vec3(-900.6f, 150.8f, 120.74f), rtm::vec3(79.7f, 14.0f, -17.4f), 12.0f},
 	{"sponza", rtm::vec3(0.0f, 2.0f, 0.0f), rtm::vec3(90.0f, 0.0f, -1.0f), 12.0f},
 	{"san-miguel", rtm::vec3(7.448, 1.014, 12.357), rtm::vec3(8.056, 1.04, 11.563), 12.0f},
+	{"san-miguel-low-poly", rtm::vec3(22.8407f, 1.45134f, 5.79635f), rtm::vec3(15.09f, 1.0f, 3.71f), 12.0f},
 	{"hairball", rtm::vec3(0, 0, 10), rtm::vec3(0, 0, 0), 24.0f},
 	{"bistro", rtm::vec3(-8.0, 2.0, 2.0), rtm::vec3(0.0f, 1.0f, -1.0f), 12.0f},
 };

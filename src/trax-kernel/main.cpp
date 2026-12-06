@@ -114,18 +114,28 @@ inline static void kernel(const TRaXKernelArgs& args)
 		if(hit.t < ray.t_max)
 		{
 			uint32_t mat_id = args.material_indices[hit.id];
+			// Diagnostic: give each material a flat identifying color.
+			//args.framebuffer[fb_index] =
+			//	rtm::RNG::hash(mat_id) | 0xff000000u;
+			//continue;
 			rtm::MaterialMetadata& mat = args.materials[mat_id];
-			rtm::uvec3 tci = args.tex_coord_indices[hit.id];
-			rtm::vec2 tc = args.tex_coords[tci[0]] * hit.bc[0] + args.tex_coords[tci[1]] * hit.bc[1] + args.tex_coords[tci[2]] * (1.0f - hit.bc[0] - hit.bc[1]);
-
 			rtm::vec4 albedo;
-			if(mat.use_am)
+			if (mat.use_am)
 			{
+				const rtm::uvec3 tci = args.tex_coord_indices[hit.id];
+
+				const rtm::vec2 tc =
+					args.tex_coords[tci[0]] * hit.bc[0]
+					+ args.tex_coords[tci[1]] * hit.bc[1]
+					+ args.tex_coords[tci[2]]
+					* (1.0f - hit.bc[0] - hit.bc[1]);
+
 				albedo = sample2d(&mat.albedo_texture, tc);
 			}
 			else
-			{
-				albedo = rtm::vec4(1.0f, 0.0f, 1.0f, 1.0f);
+			{	
+				albedo = rtm::vec4(mat.albedo.x, mat.albedo.y, mat.albedo.z, 1.0f);
+				//albedo = rtm::vec4(1.0f, 0.0f, 1.0f, 1.0f);
 			}
 
 			//args.framebuffer[fb_index] = rtm::RNG::hash(mat.use_am) | 0xff000000;

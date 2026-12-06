@@ -1,4 +1,7 @@
 #include "unit-rt-core.hpp"
+#include <cmath>
+#include <cstdio>
+#include <stdexcept>
 
 namespace Arches { namespace Units { namespace TRaX {
 
@@ -482,9 +485,40 @@ void UnitRTCore<NT, PT>::_issue_tri_isect(uint pipline_index)
 			rtm::vec3& inv_d = ray_state.inv_d;
 			rtm::Hit& hit = ray_state.hit;
 
-			for(uint i = 0; i < tri_count; ++i)
-				if(rtm::intersect(tris[i].tri, ray, hit))
+			//for(uint i = 0; i < tri_count; ++i)
+			//	if(rtm::intersect(tris[i].tri, ray, hit))
+			//		hit.id = tris[i].id;
+			for (uint i = 0; i < tri_count; ++i)
+			{
+				const rtm::Hit previous = hit;
+
+				const bool accepted = rtm::intersect(tris[i].tri, ray, hit);
+
+				if (accepted)
 					hit.id = tris[i].id;
+
+				// Only check states that represent an actual recorded hit.
+				if (hit.id != ~0u &&
+					(!std::isfinite(hit.t) ||
+						!std::isfinite(hit.bc[0]) ||
+						!std::isfinite(hit.bc[1])))
+				{
+					std::fprintf(stderr,
+						"Invalid RT-core hit: ray_slot=%u block=%u "
+						"candidate_triangle=%u accepted=%u "
+						"previous_id=%u previous_t=%g previous_bc=(%g,%g) "
+						"current_id=%u current_t=%g current_bc=(%g,%g)\n",
+						unsigned(ray_id), unsigned(buffer.id),
+						unsigned(tris[i].id), unsigned(accepted),
+						unsigned(previous.id), double(previous.t),
+						double(previous.bc[0]), double(previous.bc[1]),
+						unsigned(hit.id), double(hit.t),
+						double(hit.bc[0]), double(hit.bc[1]));
+
+					throw std::runtime_error(
+						"Triangle intersection produced or corrupted an RT-core hit.");
+				}
+			}
 
 			_tri_pipline.write(ray_id);
 			_tri_isect_queue.pop();

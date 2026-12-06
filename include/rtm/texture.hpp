@@ -204,7 +204,16 @@ public:
 	// coordinate range, double avoids overflow and lost modulo bits.
 	static double axis_position(float uv, uint32_t extent, float offset = 0)
 	{
-		if(!std::isfinite(uv) || !std::isfinite(offset)) texture_error("Texture UVs must be finite.");
+		//if(!std::isfinite(uv) || !std::isfinite(offset)) texture_error("Texture UVs must be finite.");
+		if (!std::isfinite(uv) || !std::isfinite(offset))
+		{
+#ifndef __riscv
+			std::fprintf(stderr,
+				"Invalid texture coordinate: uv=%g offset=%g extent=%u\n",
+				double(uv), double(offset), unsigned(extent));
+#endif
+			texture_error("Texture UVs must be finite.");
+		}
 		const float position = uv * float(extent) + offset;
 		return std::isfinite(position) && std::abs(double(position)) < 4294967296.0
 			? double(position) : double(uv) * extent + offset;

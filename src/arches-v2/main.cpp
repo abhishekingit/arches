@@ -7,6 +7,9 @@
 #include "trax-kernel/intersect.hpp"
 #include "units/unit-texture.hpp"
 #include "bc1.hpp"
+#include <cmath>
+#include <cstdio>
+#include <stdexcept>
 
 namespace Arches {
 
@@ -247,6 +250,64 @@ static TRaXKernelArgs initilize_buffers(Units::UnitMainMemoryBase** drams, const
 	#endif
 		args.rays = write_vector(drams, xbar, 256, rays, heap_address, capacity);
 	}
+
+	for (size_t triangle = 0;
+		triangle < mesh.vertex_indices.size();
+		++triangle)
+	{
+		if (triangle >= mesh.material_indices.size())
+			throw std::runtime_error("Missing triangle material index.");
+
+		const uint32_t material = mesh.material_indices[triangle];
+
+		if (material >= mesh.materials.size())
+			throw std::runtime_error("Triangle material index out of range.");
+
+		// Untextured faces do not require UVs.
+		if (!mesh.materials[material].use_am)
+			continue;
+
+		if (triangle >= mesh.tex_coord_indices.size())
+		{
+			std::fprintf(stderr,
+				"Missing UV indices: triangle=%zu material=%u\n",
+				triangle, unsigned(material));
+			throw std::runtime_error("Textured triangle has no UV indices.");
+		}
+
+		const auto indices = mesh.tex_coord_indices[triangle];
+
+		for (unsigned corner = 0; corner < 3; ++corner)
+		{
+			const uint32_t index = indices[corner];
+
+			if (index >= mesh.tex_coords.size())
+			{
+				std::fprintf(stderr,
+					"Invalid UV index: triangle=%zu material=%u "
+					"corner=%u index=%u UV_count=%zu\n",
+					triangle, unsigned(material), corner,
+					unsigned(index), mesh.tex_coords.size());
+
+				throw std::runtime_error("UV index missing or out of range.");
+			}
+
+			const auto& uv = mesh.tex_coords[index];
+
+			if (!std::isfinite(uv[0]) || !std::isfinite(uv[1]))
+			{
+				std::fprintf(stderr,
+					"Invalid mesh UV: triangle=%zu material=%u "
+					"corner=%u index=%u uv=(%g,%g)\n",
+					triangle, unsigned(material), corner, unsigned(index),
+					double(uv[0]), double(uv[1]));
+
+				throw std::runtime_error("Mesh contains non-finite UVs.");
+			}
+		}
+	}
+
+	std::fprintf(stderr, "Textured-triangle UV validation passed.\n");
 
 	std::vector<rtm::MaterialMetadata> materials;
 	materials.reserve(mesh.materials.size());
@@ -658,7 +719,7 @@ static bool run_sim_trax(SimulationConfig& sim_config)
 	simulator.new_unit_group();
 
 	std::vector<uint8_t> vec_mem;
-	vec_mem.resize(256ull << 20); // Stable for the lifetime of all cheat-memory pointers.
+	vec_mem.resize(2ull << 30); // Stable for the lifetime of all cheat-memory pointers.
 
 	paddr_t heap_address = elf.load(vec_mem.data(), vec_mem.size());
 	for(uint addr = 0; addr < heap_address; addr += partition_stride)
@@ -1052,8 +1113,8 @@ static bool run_sim_trax(SimulationConfig& sim_config)
 	if(!complete) fprintf(stderr, "Error: simulation, framebuffer, or texture accounting is incomplete; see completion diagnostics and Texture Compression Summary.\n");
 
 	stbi_flip_vertically_on_write(true);
-	const bool png_written = stbi_write_png("arches-out.png", (int)kernel_args.framebuffer_width, (int)kernel_args.framebuffer_height, 4, framebuffer, 0) != 0;
-	if(!png_written) fprintf(stderr, "Error: could not export arches-out.png.\n");
+	const bool png_written = stbi_write_png("arches-new_sanmiguelBC1_timed_1L4Int.png", (int)kernel_args.framebuffer_width, (int)kernel_args.framebuffer_height, 4, framebuffer, 0) != 0;
+	if(!png_written) fprintf(stderr, "Error: could not export arches-new_sanmiguelBC1_timed_1L4Int.png.\n");
 
 	for(auto& tp : tps) delete tp;
 	for(auto& sfu : sfus) delete sfu;

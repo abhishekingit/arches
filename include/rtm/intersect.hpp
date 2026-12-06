@@ -25,52 +25,96 @@ inline float intersect(const AABB& aabb, const rtm::Ray& ray, const rtm::vec3& i
 	return tmin;
 }
 
-inline bool intersect(const rtm::Triangle& tri, const rtm::Ray& ray, rtm::Hit& hit)
+inline bool intersect(
+    const rtm::Triangle& tri,
+    const rtm::Ray& ray,
+    rtm::Hit& hit)
 {
-#if 0
-	rtm::vec3 bc;
-	bc[0] = rtm::dot(rtm::cross(tri.vrts[2] - tri.vrts[1], tri.vrts[1] - ray.o), ray.d);
-	bc[1] = rtm::dot(rtm::cross(tri.vrts[0] - tri.vrts[2], tri.vrts[2] - ray.o), ray.d);
-	bc[2] = rtm::dot(rtm::cross(tri.vrts[1] - tri.vrts[0], tri.vrts[0] - ray.o), ray.d);
-		
-	rtm::vec3 gn = rtm::cross(tri.vrts[1] - tri.vrts[0], tri.vrts[2] - tri.vrts[0]);
-	float gn_dot_d = rtm::dot(gn, ray.d);
-	if(gn_dot_d > 0.0f) bc = -bc;
+    const rtm::vec3 e0 = tri.vrts[1] - tri.vrts[2];
+    const rtm::vec3 e1 = tri.vrts[0] - tri.vrts[2];
 
-	if(abs(gn_dot_d) < 1.0e-3f || bc[0] < 0.0f || bc[1] < 0.0f || bc[2] < 0.0f) return false;
+    const rtm::vec3 r1 = rtm::cross(ray.d, e0);
+    const float denom = rtm::dot(e1, r1);
 
-	float t = rtm::dot(gn, tri.vrts[0] - ray.o) / gn_dot_d;
-	if(t <= ray.t_min || t > hit.t) return false;
-
-	float rcp = 1.0f / (bc[0] + bc[1] + bc[2]);
-	hit.bc = rtm::vec2(bc.x, bc.y) * rcp;
-	hit.t = t ;
-	return true;
-#else
-    rtm::vec3 e0     = tri.vrts[1] - tri.vrts[2];//2,2
-    rtm::vec3 e1     = tri.vrts[0] - tri.vrts[2];//2
-  	//rtm::vec3 normal = rtm::normalize(rtm::cross(e1, e0));
-    rtm::vec3 r1     = rtm::cross(ray.d, e0);//4, 6
-    float denom      = rtm::dot(e1, r1);//6, 12
-    float rcp_denom  = 1.0f / denom; //2, 14
-    rtm::vec3 s       = ray.o - tri.vrts[2]; //2
-    float b1          = rtm::dot(s, r1) * rcp_denom;//2, 16
-    if (b1 < 0.0f || b1 > 1.0f) //1, 17
+    // Reject zero or invalid denominators before division.
+    if (!std::isfinite(denom) || denom == 0.0f)
         return false;
 
-    rtm::vec3 r2 = rtm::cross(s, e1); //4
-    float b2  = rtm::dot(ray.d, r2) * rcp_denom;//2, 16
-    if (b2 < 0.0f || (b2 + b1) > 1.0f)//1, 18
-       	return false;
+    const float rcp_denom = 1.0f / denom;
 
-    float t = rtm::dot(e0, r2) * rcp_denom;//2, 16
-	if(t < ray.t_min || t > hit.t) 
-		return false;
+    if (!std::isfinite(rcp_denom))
+        return false;
 
-	hit.bc = rtm::vec2(b1, b2); //20
-	hit.t = t;
-	return true;
-#endif
+    const rtm::vec3 s = ray.o - tri.vrts[2];
+    const float b1 = rtm::dot(s, r1) * rcp_denom;
+
+    if (!std::isfinite(b1) || b1 < 0.0f || b1 > 1.0f)
+        return false;
+
+    const rtm::vec3 r2 = rtm::cross(s, e1);
+    const float b2 = rtm::dot(ray.d, r2) * rcp_denom;
+
+    if (!std::isfinite(b2) ||
+        b2 < 0.0f || (b1 + b2) > 1.0f)
+        return false;
+
+    const float t = rtm::dot(e0, r2) * rcp_denom;
+
+    if (!std::isfinite(t) || t < ray.t_min || t > hit.t)
+        return false;
+
+    // Commit only a fully validated hit.
+    hit.bc = rtm::vec2(b1, b2);
+    hit.t = t;
+    return true;
 }
+
+//inline bool intersect(const rtm::Triangle& tri, const rtm::Ray& ray, rtm::Hit& hit)
+//{
+//#if 0
+//	rtm::vec3 bc;
+//	bc[0] = rtm::dot(rtm::cross(tri.vrts[2] - tri.vrts[1], tri.vrts[1] - ray.o), ray.d);
+//	bc[1] = rtm::dot(rtm::cross(tri.vrts[0] - tri.vrts[2], tri.vrts[2] - ray.o), ray.d);
+//	bc[2] = rtm::dot(rtm::cross(tri.vrts[1] - tri.vrts[0], tri.vrts[0] - ray.o), ray.d);
+//		
+//	rtm::vec3 gn = rtm::cross(tri.vrts[1] - tri.vrts[0], tri.vrts[2] - tri.vrts[0]);
+//	float gn_dot_d = rtm::dot(gn, ray.d);
+//	if(gn_dot_d > 0.0f) bc = -bc;
+//
+//	if(abs(gn_dot_d) < 1.0e-3f || bc[0] < 0.0f || bc[1] < 0.0f || bc[2] < 0.0f) return false;
+//
+//	float t = rtm::dot(gn, tri.vrts[0] - ray.o) / gn_dot_d;
+//	if(t <= ray.t_min || t > hit.t) return false;
+//
+//	float rcp = 1.0f / (bc[0] + bc[1] + bc[2]);
+//	hit.bc = rtm::vec2(bc.x, bc.y) * rcp;
+//	hit.t = t ;
+//	return true;
+//#else
+//    rtm::vec3 e0     = tri.vrts[1] - tri.vrts[2];//2,2
+//    rtm::vec3 e1     = tri.vrts[0] - tri.vrts[2];//2
+//  	//rtm::vec3 normal = rtm::normalize(rtm::cross(e1, e0));
+//    rtm::vec3 r1     = rtm::cross(ray.d, e0);//4, 6
+//    float denom      = rtm::dot(e1, r1);//6, 12
+//    float rcp_denom  = 1.0f / denom; //2, 14
+//    rtm::vec3 s       = ray.o - tri.vrts[2]; //2
+//    float b1          = rtm::dot(s, r1) * rcp_denom;//2, 16
+//    if (b1 < 0.0f || b1 > 1.0f) //1, 17
+//        return false;
+//
+//    rtm::vec3 r2 = rtm::cross(s, e1); //4
+//    float b2  = rtm::dot(ray.d, r2) * rcp_denom;//2, 16
+//    if (b2 < 0.0f || (b2 + b1) > 1.0f)//1, 18
+//       	return false;
+//
+//    float t = rtm::dot(e0, r2) * rcp_denom;//2, 16
+//	if(t < ray.t_min || t > hit.t) 
+//		return false;
+//
+//	hit.bc = rtm::vec2(b1, b2); //20
+//	hit.t = t;
+//	return true;
+//#endif
+//}
 
 }
