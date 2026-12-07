@@ -31,8 +31,6 @@ endif()
 
 project(arches-v2 LANGUAGES CXX C)
 
-include(CTest)
-
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 
 set(CMAKE_CXX_STANDARD 20)

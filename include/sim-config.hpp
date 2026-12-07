@@ -37,6 +37,8 @@ const static std::vector<SceneConfig> scene_configs =
 	{"san-miguel-low-poly", rtm::vec3(22.8407f, 1.45134f, 5.79635f), rtm::vec3(15.09f, 1.0f, 3.71f), 12.0f},
 	{"hairball", rtm::vec3(0, 0, 10), rtm::vec3(0, 0, 0), 24.0f},
 	{"bistro", rtm::vec3(-8.0, 2.0, 2.0), rtm::vec3(0.0f, 1.0f, -1.0f), 12.0f},
+	{"interior", rtm::vec3(-151.224, 216.792, -56.8549), rtm::vec3(362.351, 167.8, -247.147), 12.0f},
+	{"exterior", rtm::vec3(-63.6941, 187.696, 851.147), rtm::vec3(1663.11, 238.264, 1459.39), 12.0f},
 };
 
 class SimulationConfig

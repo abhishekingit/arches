@@ -719,7 +719,7 @@ static bool run_sim_trax(SimulationConfig& sim_config)
 	simulator.new_unit_group();
 
 	std::vector<uint8_t> vec_mem;
-	vec_mem.resize(2ull << 30); // Stable for the lifetime of all cheat-memory pointers.
+	vec_mem.resize(3ull << 30); // Stable for the lifetime of all cheat-memory pointers.
 
 	paddr_t heap_address = elf.load(vec_mem.data(), vec_mem.size());
 	for(uint addr = 0; addr < heap_address; addr += partition_stride)
